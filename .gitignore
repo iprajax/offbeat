@@ -1,0 +1,33 @@
+# Generated audio, your library and anything personal
+outputs/
+logs/
+models/
+tools/out/
+reports/
+research_notes/
+docs/songs/
+.studio.pid
+*.log
+
+# Python / Node
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+
+# Audio and media files never belong in the repo
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.mp4
+*.gguf
+*.safetensors
+
+# Secrets and local settings
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+.DS_Store

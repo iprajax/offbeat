@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-accent="coral">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OffBeat</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@6..144,300..800&family=Roboto+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,0&display=block">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="lab.css">
+  <link rel="stylesheet" href="lab2.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%23ff8a6b'/><path d='M13 22a3 3 0 1 1-2-2.8V9l9-2v10.5a3 3 0 1 1-2-2.8V10.2l-5 1.1z' fill='%23141416'/></svg>">
+</head>
+<body>
+
+<!-- ================================================================ top bar -->
+<header class="topbar">
+  <button class="brand" id="homeBtn" aria-label="OffBeat home">
+    <span class="logo"><span class="ms">graphic_eq</span></span>
+    <span class="brand-text"><b>OffBeat</b><small>local · Metal</small></span>
+  </button>
+  <button class="icon-btn lib-toggle" id="libToggle" aria-label="Show library" title="Library"><span class="ms">library_music</span></button>
+  <div class="engine-chip" id="engineChip" role="status" aria-live="polite"><span class="dot"></span><span id="engineText">Checking engine…</span></div>
+
+  <div class="transport" role="group" aria-label="Transport">
+    <button class="icon-btn" id="tStart" aria-label="Back to start" title="Back to start (Home)"><span class="ms">skip_previous</span></button>
+    <button class="play" id="playBtn" aria-label="Play or pause" title="Play / pause (Space)"><span class="ms fill" id="playIcon">play_arrow</span></button>
+    <div class="clock" aria-label="Time"><span id="tCur">0:00.0</span><span class="sep">/</span><span id="tDur">0:00.0</span></div>
+    <button class="icon-btn" id="loopBtn" aria-label="Loop the region" aria-pressed="false" title="Loop region (L)"><span class="ms">repeat</span></button>
+    <button class="src-chip" id="srcChip" title="Playback source — click to A/B original and master" aria-label="Playback source">Original</button>
+    <button class="icon-btn kara-btn" id="karaBtn" aria-label="Karaoke: sing along" title="Karaoke: sing along with the instrumental, scored live (K)"><span class="ms">mic</span></button>
+  </div>
+
+  <div class="readout" id="meterReadout" title="Loudness of the current source (integrated LUFS, true peak, loudness range)">
+    <span><i>LUFS</i><b id="rdLufs">—</b></span><span><i>TP</i><b id="rdTp">—</b></span><span><i>LRA</i><b id="rdLra">—</b></span>
+  </div>
+  <span class="grow"></span>
+  <button class="tbtn atlas-btn" id="atlasBtn" aria-pressed="false" title="Genre atlas: browse genres, hear their grooves, start a song from one (A)"><span class="ms">travel_explore</span><span class="lbl">Genre atlas</span></button>
+  <div class="accents" id="accents" role="group" aria-label="Accent colour"></div>
+  <button class="icon-btn" id="themeBtn" aria-label="Light or dark theme" title="Light / dark"><span class="ms">light_mode</span></button>
+  <button class="icon-btn" id="helpBtn" aria-label="Help and keyboard shortcuts" title="Help (?)"><span class="ms">keyboard</span></button>
+</header>
+
+<div class="app">
+  <!-- ============================================================== browser -->
+  <aside class="browser" id="browser" aria-label="Library">
+    <div class="pane-head">
+      <h3>Library</h3><span class="count" id="libCount"></span><span class="grow"></span>
+      <button class="icon-btn small" id="mapBtn" aria-label="Library map: songs placed by how they sound" title="Library map: songs placed by how they sound"><span class="ms">scatter_plot</span></button>
+      <button class="icon-btn small" id="groupBtn" aria-label="Group by project" title="Group by project"><span class="ms">folder</span></button>
+      <button class="icon-btn small" id="pickBtn" aria-label="Select songs" aria-pressed="false" title="Select songs (or ⌘/Ctrl-click, Shift-click a row)"><span class="ms">checklist</span></button>
+    </div>
+    <div class="search"><span class="ms">search</span><input id="search" type="search" placeholder="Search title, style, lyrics" aria-label="Search library"></div>
+    <div class="filters" id="filters" role="group" aria-label="Filters">
+      <button class="chip" data-f="fav" aria-pressed="false"><span class="ms">star</span>Fav</button>
+      <button class="chip" data-f="yue2" aria-pressed="false">YuE2</button>
+      <button class="chip" data-f="ace" aria-pressed="false">ACE</button>
+      <button class="chip" data-f="checked" aria-pressed="false">Checked</button>
+      <button class="chip" data-f="flagged" aria-pressed="false">Flagged</button>
+      <button class="chip" data-f="master" aria-pressed="false">Mastered</button>
+      <button class="chip" data-f="scores" aria-pressed="false">Scores</button>
+      <button class="chip" data-f="emo" aria-pressed="false" title="Songs with an emotion map"><span class="ms">blur_on</span>Emotion map</button>
+    </div>
+    <select id="projectSel" aria-label="Project"></select>
+    <div class="list" id="list" role="listbox" aria-label="Songs"></div>
+    <div class="pick-bar" id="pickBar" hidden role="toolbar" aria-label="Selected songs">
+      <span id="pickCount" aria-live="polite">Select songs</span><span class="grow"></span>
+      <button class="text-btn" id="pickAll">All</button><button class="text-btn" id="pickNone">Done</button>
+      <button class="btn danger small" id="pickDel" disabled><span class="ms">delete</span><span class="lbl">Delete</span></button>
+    </div>
+  </aside>
+
+  <!-- ============================================================== centre -->
+  <main class="center" id="center">
+    <section class="welcome" id="welcome">
+      <div class="hero-icon"><span class="ms">graphic_eq</span></div>
+      <h1>Write, sing, mix and release — on this Mac.</h1>
+      <p>Two engines: <b>YuE2</b> writes an editable score and sings it; <b>ACE-Step 1.5</b> drafts fast in 50+ languages. No cloud.</p>
+      <ol class="steps">
+        <li><span class="ms">auto_awesome</span><div><b>Create</b><small>Prompt builder → style + lyrics → a full song. Or write the score first and edit it.</small></div></li>
+        <li><span class="ms">select</span><div><b>Arrange</b><small>Drag a region on the waveform to replace, repaint or extend it. Synced lyrics, loop flags, stems.</small></div></li>
+        <li><span class="ms">tune</span><div><b>Mix &amp; release</b><small>Meters, mastering presets, stem balance, exports with disclosure and a release bundle.</small></div></li>
+      </ol>
+      <button class="btn filled" id="tryBtn"><span class="ms">play_arrow</span>Try the example</button>
+      <p class="fine">Licences are listed in Release. Informational, not legal advice.</p>
+    </section>
+
+    <section class="atlas" id="atlas" hidden aria-label="Genre atlas"></section>
+
+    <article class="song" id="song" hidden>
+      <header class="song-head">
+        <div class="titles">
+          <div class="kicker" id="songKicker"></div>
+          <h2 id="songTitle" title="Click to rename" tabindex="0"></h2>
+          <div class="style-line" id="songStyle"></div>
+        </div>
+        <div class="head-right">
+          <div class="menu-wrap sim-wrap">
+            <button class="sim-chip" id="simBtn" aria-haspopup="dialog" aria-expanded="false" title="Songs in your library that sound like this one" hidden><span class="ms">join_inner</span><span class="lbl">Sounds like</span></button>
+            <div class="menu sim-pop" id="simPop" role="dialog" aria-label="Sounds like" hidden></div>
+          </div>
+          <button class="qc-badge" id="qcBadge" title="Take check — click for details" hidden></button>
+          <div class="rating" id="rating" role="radiogroup" aria-label="Rating"></div>
+          <button class="icon-btn" id="favBtn" aria-label="Favorite" title="Favorite"><span class="ms">favorite</span></button>
+          <div class="menu-wrap">
+            <button class="btn tonal small" id="remakeBtn" aria-haspopup="menu" aria-expanded="false"><span class="ms">autorenew</span>Remake<span class="ms caret">expand_more</span></button>
+            <div class="menu" id="remakeMenu" role="menu" hidden>
+              <button role="menuitem" id="aVariation"><span class="ms">casino</span><b>Variation</b><small>same everything, new seed</small></button>
+              <button role="menuitem" id="aBest"><span class="ms">filter_4</span><b>Best of 4</b><small>4 new takes side by side</small></button>
+              <button role="menuitem" id="aRedo"><span class="ms">fast_rewind</span><b>Redo from <span class="at">0:00</span></b><small>keep before the playhead, new take after</small></button>
+              <button role="menuitem" id="aRestyle"><span class="ms">palette</span><b>Restyle</b><small>same score, new sound</small></button>
+              <button role="menuitem" id="aSwitch"><span class="ms">swap_horiz</span><b>Switch style at <span class="at">0:00</span></b><small>genre change mid-song</small></button>
+              <button role="menuitem" id="aEdit"><span class="ms">edit_note</span><b>Edit score</b><small>notes, chords, sections</small></button>
+              <button role="menuitem" id="aStudio"><span class="ms">high_quality</span><b>Studio render</b><small>same take, 32 steps</small></button>
+              <button role="menuitem" id="aExtend"><span class="ms">arrow_range</span><b>Extend</b><small>continue the ending</small></button>
+              <button role="menuitem" id="aAgent"><span class="ms">forum</span><b>Ask agent</b><small>describe the change</small></button>
+              <button role="menuitem" id="aCover"><span class="ms">mic</span><b>Cover this</b><small>transcribe → new style</small></button>
+              <button role="menuitem" id="aReuse"><span class="ms">reply</span><b>Reuse settings</b><small>back into Create</small></button>
+            </div>
+          </div>
+          <div class="menu-wrap">
+            <button class="icon-btn" id="dlBtn" aria-label="Downloads" aria-haspopup="menu" title="Downloads"><span class="ms">download</span></button>
+            <div class="menu" id="dlMenu" role="menu" hidden></div>
+          </div>
+          <button class="icon-btn" id="delBtn" aria-label="Delete song" title="Delete"><span class="ms">delete</span></button>
+        </div>
+      </header>
+
+      <div class="banner" id="rightsBanner" hidden><span class="ms">gpp_maybe</span><div id="rightsBannerText"></div></div>
+
+      <div class="inline-form" id="inlineForm" hidden>
+        <div class="label-row"><label id="inlineLabel"></label><span class="grow"></span><button class="icon-btn small" id="inlineClose" aria-label="Close"><span class="ms">close</span></button></div>
+        <div id="inlineBody"></div>
+        <div class="inline-actions"><span class="hint" id="inlineHint"></span><span class="grow"></span><button class="btn filled small" id="inlineGo"><span class="ms">play_arrow</span><span id="inlineGoText">Go</span></button></div>
+      </div>
+
+      <div class="plan-only" id="planOnly" hidden>
+        <span class="ms">music_note</span>
+        <div><b>Score only — no audio yet.</b> Edit it, then render it into a song.</div>
+        <button class="btn tonal" id="planEdit"><span class="ms">edit</span>Edit score</button>
+        <button class="btn filled" id="planRender"><span class="ms">play_arrow</span>Render</button>
+      </div>
+
+      <div class="versions" id="versions" hidden aria-label="Versions of this song"></div>
+
+      <div class="view-switch" id="viewSwitch">
+        <div class="seg small" role="tablist" aria-label="Song view">
+          <button data-view="arrange" role="tab" aria-selected="true" class="on" title="Arrangement: waveform, sections, lyrics, stems"><span class="ms">view_timeline</span>Arrange</button>
+          <button data-view="edit" role="tab" aria-selected="false" title="Edit: key and tempo, radio edit, mashup (D)"><span class="ms">content_cut</span>Edit</button>
+          <button data-view="vocal" role="tab" aria-selected="false" title="Vocal: sung notes and pitch, tuning, clearer words, change voice (V)"><span class="ms">mic_external_on</span>Vocal</button>
+          <button data-view="groove" role="tab" aria-selected="false" title="Groove: drum kits, groove transplant, ear candy, textures (G)"><span class="ms">grid_view</span>Groove</button>
+          <button data-view="emotion" role="tab" aria-selected="false" title="Emotion map, emotion arc and listening notes (E) — fullscreen with F"><span class="ms">blur_on</span>Emotion</button>
+        </div>
+        <span class="emo-chip" id="emoChip"></span>
+      </div>
+
+      <section class="labview" id="vocalView" hidden aria-label="Vocal"></section>
+      <section class="labview" id="grooveView" hidden aria-label="Groove"></section>
+      <section class="labview" id="editView" hidden aria-label="Edit"></section>
+
+      <section class="emotion" id="emotionView" hidden aria-label="Emotion map">
+        <div class="seg small emo-sub" id="emoSub" role="tablist" aria-label="Emotion pages">
+          <button data-sub="map" role="tab" aria-selected="true" class="on" title="The song's path through valence and arousal"><span class="ms">blur_on</span>Map</button>
+          <button data-sub="arc" role="tab" aria-selected="false" title="Compare the song with a target emotion arc and shape it"><span class="ms">show_chart</span>Arc</button>
+          <button data-sub="understand" role="tab" aria-selected="false" title="Listening notes, questions about the song, genre match"><span class="ms">hearing</span>Understand</button>
+        </div>
+        <div class="emo-map" id="emoMap">
+        <div class="emo-stage" id="emoStage">
+          <svg id="emoMapSvg" class="emo-map-svg" role="img" aria-label="Emotion map: the song's path through mood (valence, left to right) and energy (arousal, bottom to top). Click the path to jump there."></svg>
+          <div class="emo-hud" id="emoHud">
+            <div class="hud-tl">
+              <div class="hud-sec" id="hudSec">—</div>
+              <div class="hud-word" id="hudWord" aria-live="polite">—</div>
+              <div class="hud-va">
+                <div class="va"><span class="vl" style="color:#00a888">Valence</span><span class="vbar"><i id="hudVb" style="background:#00a888"></i></span><b class="mono" id="hudV">0.00</b></div>
+                <div class="va"><span class="vl" style="color:#e76624">Arousal</span><span class="vbar"><i id="hudAb" style="background:#e76624"></i></span><b class="mono" id="hudA">0.00</b></div>
+              </div>
+              <div class="hud-ev" id="hudEv" hidden></div>
+            </div>
+            <div class="hud-tr">
+              <select id="emoCompare" class="hud-sel" aria-label="Compare with another song's emotion map"></select>
+              <button class="hud-btn icon" id="emoFull" aria-label="Fullscreen" title="Fullscreen (F)"><span class="ms">fullscreen</span></button>
+            </div>
+            <div class="hud-bl"><div class="hud-lyric" id="hudLyric"></div></div>
+            <div class="hud-br">
+              <div class="hud-chord"><span>chord</span><b id="hudChord">—</b></div>
+              <button class="hud-play" id="emoPlay" aria-label="Play / pause"><span class="ms fill" id="emoPlayIcon">play_arrow</span></button>
+              <span class="mono hud-time" id="hudTime">0:00.0</span>
+            </div>
+          </div>
+          <div class="emo-empty" id="emoEmpty" hidden></div>
+          <div class="emo-loading" id="emoLoading" hidden><span class="ms">progress_activity</span>Loading the emotion map…</div>
+          <div class="emo-no3d" id="emoNo3d" hidden><span class="ms">error</span>The chart could not be drawn. Reload the page to try again.</div>
+        </div>
+        <div class="emo-panel" id="emoPanel" hidden>
+          <div class="emo-right">
+            <div class="emo-card" id="emoTlWrap">
+              <div class="emo-h"><b>Over time</b><span class="emo-tl-legend" id="emoTlLegend"></span></div>
+              <svg id="emoTl" role="img" aria-label="Arousal and valence over time; click to seek"></svg>
+            </div>
+            <div class="emo-row3">
+              <div class="emo-card"><div class="emo-h"><b>Groove</b><span class="muted" id="emoGrooveInfo"></span></div><div class="groove" id="emoGroove"></div></div>
+              <div class="emo-card"><div class="emo-h"><b>Harmony</b><span class="muted" id="emoChordInfo"></span></div>
+                <div class="chord-now"><span class="muted">now</span><b id="emoChordNow">—</b></div><div class="chord-loop" id="emoChords"></div></div>
+              <div class="emo-card"><div class="emo-h"><b>Shape</b></div><div class="emo-stats" id="emoStats"></div></div>
+              <div class="emo-card"><div class="emo-h"><b>In the mix now</b><span class="muted">level per layer</span></div><div class="mix-legend" id="emoLegend"></div></div>
+            </div>
+          </div>
+        </div>
+        </div>
+        <div class="labview" id="emoArc" hidden></div>
+        <div class="labview" id="emoUnderstand" hidden></div>
+        <div class="emo-tip fixed" id="emoTip2" hidden></div>
+      </section>
+
+      <section class="arrange" id="arrange" aria-label="Arrangement">
+        <div class="arr-tools">
+          <div class="tgroup">
+            <button class="icon-btn small" id="zoomOutBtn" aria-label="Zoom out" title="Zoom out (−)"><span class="ms">zoom_out</span></button>
+            <span class="zoom-val" id="zoomVal">1×</span>
+            <button class="icon-btn small" id="zoomInBtn" aria-label="Zoom in" title="Zoom in (+)"><span class="ms">zoom_in</span></button>
+            <button class="icon-btn small" id="zoomFitBtn" aria-label="Zoom to fit" title="Fit (0)"><span class="ms">fit_width</span></button>
+          </div>
+          <div class="tgroup">
+            <button class="tbtn" id="snapBtn" aria-pressed="true" title="Snap region edges to section boundaries"><span class="ms">align_horizontal_left</span>Snap</button>
+            <button class="tbtn" id="followBtn" aria-pressed="true" title="Keep the playhead in view"><span class="ms">my_location</span>Follow</button>
+          </div>
+          <div class="region-info" id="regionInfo"><span class="muted">Drag on the waveform to select a region</span></div>
+          <span class="grow"></span>
+          <div class="tgroup region-acts" id="regionActs">
+            <button class="tbtn" id="rReplace" title="YuE2 re-sings only the region; keeps before and after (seam can be audible)"><span class="ms">auto_fix</span>Replace</button>
+            <button class="tbtn" id="rRepaint" title="ACE-Step repaints the region of the audio"><span class="ms">brush</span>Repaint</button>
+            <button class="tbtn" id="rRedo" title="Keep everything before the playhead, new take after"><span class="ms">fast_rewind</span>Redo from <span class="at mono">0:00</span></button>
+            <button class="tbtn" id="rExtend" title="Continue the ending"><span class="ms">arrow_range</span>Extend</button>
+          </div>
+        </div>
+
+        <div class="tracks" id="tracks">
+          <div class="row r-overview"><div class="th"><span class="lab">Overview</span></div><div class="tc" id="ovLane"><canvas id="overview"></canvas><div class="viewbox" id="viewBox"></div></div></div>
+          <div class="row r-ruler"><div class="th"><span class="lab mono" id="viewSpan"></span></div><div class="tc" id="rulerLane"><canvas id="ruler"></canvas></div></div>
+          <div class="row r-sections"><div class="th"><span class="lab">Sections</span></div><div class="tc" id="secLane"></div></div>
+          <div class="row r-wave"><div class="th th-mix"><span class="lab">Mix</span><b id="mixSrcLabel">Original</b><small id="mixHint">drag = region · click = seek</small></div>
+            <div class="tc" id="waveLane"><canvas id="wave"></canvas><div class="loops" id="loopsLayer"></div><div class="hover-time mono" id="hoverTime" hidden></div></div></div>
+          <div class="row r-vocal"><div class="th"><span class="lab">Vocal presence</span></div><div class="tc" id="vocLane"></div></div>
+          <div class="row r-lyrics"><div class="th"><span class="lab">Lyrics</span><small id="lyrLaneHint"></small></div><div class="tc" id="lyrLane"></div></div>
+          <div class="row r-stemhead" id="stemHead"><div class="th"><span class="lab">Stems</span><button class="tbtn small" id="monitorBtn" aria-pressed="false" title="Play the stems (with your balance) instead of the mix"><span class="ms">headphones</span>Monitor</button></div>
+            <div class="tc stemhead-tc"><span class="muted" id="stemHint"></span><span class="grow"></span>
+              <button class="tbtn" id="stemReset" title="All faders to 0 dB, no mute/solo"><span class="ms">restart_alt</span>Reset</button>
+              <button class="tbtn accent" id="printRemix" title="Render your balance to mix-remix.wav (optionally mastered — set in Mix &amp; Master)"><span class="ms">save</span>Print remix</button>
+              <button class="tbtn" id="splitStemsBtn" title="Split into vocals, drums, bass, guitar, piano, other"><span class="ms">call_split</span>Split stems</button></div></div>
+          <div id="stemRows"></div>
+          <div class="tl-overlay" id="tlOverlay" aria-hidden="true"><div class="region" id="regionBox" hidden></div><div class="playhead" id="playhead"></div></div>
+        </div>
+      </section>
+
+      <div class="takes" id="takes" hidden></div>
+
+      <section class="lower">
+        <div class="lower-main">
+          <nav class="subtabs" role="tablist">
+            <button class="subtab active" data-sub="lyrics" role="tab">Lyrics</button>
+            <button class="subtab" data-sub="sheet" role="tab">Score</button>
+            <button class="subtab" data-sub="details" role="tab">Details</button>
+          </nav>
+          <div class="subpane active" id="sub-lyrics"><div class="karaoke" id="karaoke"></div></div>
+          <div class="subpane" id="sub-sheet"><div class="small-sheet"><div id="songSheet"></div></div></div>
+          <div class="subpane" id="sub-details"><dl class="details" id="details"></dl></div>
+        </div>
+        <aside class="qc-card" id="qcCard" aria-label="Take check"></aside>
+      </section>
+    </article>
+  </main>
+
+  <!-- ============================================================== inspector -->
+  <aside class="inspector" id="inspector" aria-label="Inspector">
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="create" role="tab"><span class="ms">auto_awesome</span>Create</button>
+      <button class="tab" data-tab="score" role="tab"><span class="ms">music_note</span>Score</button>
+      <button class="tab" data-tab="cover" role="tab"><span class="ms">mic</span>Cover</button>
+      <button class="tab" data-tab="mix" role="tab"><span class="ms">tune</span>Mix</button>
+      <button class="tab" data-tab="release" role="tab"><span class="ms">verified</span>Release</button>
+      <button class="tab" data-tab="agent" role="tab"><span class="ms">forum</span>Agent</button>
+    </nav>
+
+    <!-- CREATE -->
+    <div class="tabpane active" id="pane-create" role="tabpanel">
+      <div class="field">
+        <div class="seg engine-seg" id="engineSeg" role="radiogroup" aria-label="Engine">
+          <button data-v="yue2"><b>YuE2</b><small>score-first · editable</small></button>
+          <button data-v="ace"><b>ACE-Step 1.5</b><small>fast · 50+ languages</small></button>
+        </div>
+        <div class="engine-note" id="engineNote"></div>
+      </div>
+      <div class="field">
+        <div class="label-row"><label for="preset">Start from</label></div>
+        <select id="preset"></select>
+      </div>
+
+      <details class="card builder" id="builder" open>
+        <summary><span class="ms">construction</span>Prompt builder<span class="grow"></span><label class="check small-check" title="Rewrite the style line whenever the builder changes"><input type="checkbox" id="bLink"> keep style in sync</label></summary>
+        <div class="bgrid">
+          <label>Language<select id="bLang"></select></label>
+          <label>Genre<select id="bGenre"></select></label>
+          <div class="bhint" id="bGenreHint"></div>
+          <div class="bfull atlas-link"><button class="text-btn" id="bAtlas" type="button"><span class="ms">travel_explore</span>Browse the genre atlas — grooves, harmony, form, and a ready style line</button></div>
+          <label>Tempo (BPM)<input type="number" id="bBpm" min="30" max="300" placeholder="—"></label>
+          <label>Feel<select id="bFeel"></select></label>
+          <label>Key<select id="bKey"></select></label>
+          <label>Mode<select id="bMode"></select></label>
+          <div class="bfull"><span class="blab">Time signature</span><div class="seg small" id="bMetre"></div></div>
+          <label>Voice<select id="bVoice"></select></label>
+          <label>Register<select id="bRegister"></select></label>
+          <div class="bfull"><span class="blab">Delivery</span><div class="chips" id="bDelivery"></div></div>
+          <div class="bfull"><span class="blab">Instruments &amp; timbre</span><div class="cat-tabs" id="bInstrCats"></div><div class="chips" id="bInstr"></div><div class="picked" id="bInstrPicked"></div></div>
+          <div class="bfull"><span class="blab">Mood</span><div class="chips" id="bMood"></div></div>
+          <div class="bfull"><span class="blab">Production</span><div class="chips" id="bProd"></div></div>
+          <label class="bfull">Leave out<input type="text" id="bExclude" placeholder="e.g. guitar, autotune → “no guitar, no autotune”"></label>
+        </div>
+        <div class="tool-row"><button class="btn tonal small" id="bApply"><span class="ms">south</span>Compile into style</button><button class="text-btn" id="bClear"><span class="ms">clear_all</span>Clear builder</button></div>
+      </details>
+
+      <details class="card arc-card" id="arcCard">
+        <summary><span class="ms">show_chart</span>Emotion arc<span class="grow"></span><span class="hint" id="arcSummary">plan the song's energy over time</span></summary>
+        <div id="arcBody"></div>
+      </details>
+
+      <div class="field">
+        <div class="label-row"><label for="style">Style</label><span class="hint">language · vocal · genre · BPM · instruments · production</span></div>
+        <textarea id="style" rows="3" placeholder="English, warm female vocal, indie pop, 112 BPM, bright acoustic guitar, soft drums, polished mix"></textarea>
+        <div class="coach" id="coachBox" hidden></div>
+      </div>
+      <div class="field">
+        <div class="label-row"><label for="lyrics">Lyrics</label><span class="hint" id="lyricsHint"></span></div>
+        <div class="tagbar" id="tagbar"></div>
+        <div class="tpl-row"><select id="tplSel" aria-label="Structure template"></select><button class="btn tonal small" id="tplInsert"><span class="ms">view_agenda</span>Insert skeleton</button></div>
+        <div class="lyr-editor">
+          <div class="lyr-back" id="lyrBack" aria-hidden="true"></div>
+          <textarea id="lyrics" rows="14" wrap="off" spellcheck="false" placeholder="[Verse]&#10;Soft morning light is touching the window&#10;&#10;[Chorus]&#10;Stay with the rhythm, let it carry us home"></textarea>
+          <div class="rhyme-gut" id="rhymeGut" aria-hidden="true" hidden></div>
+          <div class="syll" id="syll" aria-hidden="true"></div>
+        </div>
+        <div class="lyr-lab" id="lyrLab"></div>
+      </div>
+
+      <div class="yue-only field">
+        <div class="label-row"><label>Songwriting</label><span class="hint" id="cotHint"></span></div>
+        <div class="seg small" id="cotSeg"><button data-v="full">Full score</button><button data-v="melody">Melody</button><button data-v="off">Direct</button></div>
+      </div>
+      <div class="row2 yue-only">
+        <div class="field"><div class="label-row"><label>Length</label></div>
+          <div class="seg small" id="lenSeg"><button data-v="30">30 s</button><button data-v="60">1 m</button><button data-v="120">2 m</button><button data-v="180">3 m</button><button data-v="0">Full</button></div></div>
+        <div class="field"><div class="label-row"><label>Quality</label></div>
+          <div class="seg small" id="qualSeg"><button data-v="8" title="8 acoustic steps">Fast</button><button data-v="16" title="16 acoustic steps">High</button><button data-v="32" title="32 steps — the official setting">Studio</button></div></div>
+      </div>
+
+      <div class="ace-only field">
+        <div class="row2">
+          <label class="stack">Sung language<select id="aceLang"></select></label>
+          <label class="stack">Duration <span class="mono" id="aceDurVal"></span><input type="range" id="aceDur" min="10" max="240" step="5"></label>
+        </div>
+        <div class="dropzone small" id="refDrop">
+          <span class="ms">graphic_eq</span>
+          <div><b>Reference audio</b> — timbre &amp; style, not a voice clone. Drop a file or <label class="link">browse<input type="file" id="refFile" accept="audio/*" hidden></label></div>
+          <div class="ref-name" id="refName"></div>
+        </div>
+        <label class="stack">Negative prompt<input type="text" id="aceNeg" placeholder="e.g. distorted, off-key, muffled"></label>
+      </div>
+
+      <div class="row2">
+        <div class="field"><div class="label-row"><label>Takes</label></div>
+          <div class="seg small" id="takesSeg"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button></div></div>
+        <div class="field seed-row"><label for="seed">Seed</label>
+          <input id="seed" type="number" min="-1" placeholder="random">
+          <button class="icon-btn small" id="seedDice" aria-label="Random seed each time" title="Random each time"><span class="ms">casino</span></button>
+          <button class="icon-btn small" id="seedLast" aria-label="Use last seed" title="Use the selected song's seed"><span class="ms">history</span></button></div>
+      </div>
+
+      <details class="card lab2-card" id="humCard">
+        <summary><span class="ms">graphic_eq</span><b>Hum to song</b><span class="grow"></span><span class="hint" id="humSummary">record a tune, get a song that follows it</span></summary>
+        <div id="humBody"></div>
+      </details>
+      <details class="card lab2-card" id="farmCard">
+        <summary><span class="ms">agriculture</span><b>Take farm</b><span class="grow"></span><span class="hint" id="farmSummary">many seeds, ranked, best kept</span></summary>
+        <div id="farmBody"></div>
+      </details>
+
+      <details class="card advanced" id="advanced">
+        <summary><span class="ms">tune</span>Advanced</summary>
+        <div class="adv-grid yue-only">
+          <div class="span2 follow-row">
+            <label class="switch"><input type="checkbox" id="followWords"><span></span></label>
+            <div><b>Follow the words more</b><small>sets guidance 1.2 — stronger lyric adherence</small></div>
+          </div>
+          <label>Guidance (CFG)<input type="number" id="guidance" step="0.05" min="0" max="20" placeholder="auto (1.0)"></label>
+          <label>Min length (s)<input type="number" id="min_seconds" step="1" placeholder="auto"></label>
+          <label class="span2">Singer anti-loop window <span class="mono" id="semWinVal"></span>
+            <input type="range" id="semWin" min="0" max="400" step="25"><small>sampling.semantic_penalty_window — frames looked back by the repetition penalty (25 = 1 s; default 50)</small></label>
+          <label class="span2">Score-writer anti-loop window <span class="mono" id="abcWinVal"></span>
+            <input type="range" id="abcWin" min="0" max="400" step="25"><small>sampling.abc_penalty_window — tokens (0 = engine default)</small></label>
+          <div class="span2 toggles">
+            <label class="check"><input type="checkbox" id="lengthGuard"> Length guard <small>min length from the score</small></label>
+            <label class="check"><input type="checkbox" id="autoCheck"> Auto check <small>score each take</small></label>
+            <label class="check"><input type="checkbox" id="autoFix"> Auto-fix <small>redo once from a loop/dropout</small></label>
+          </div>
+          <label>Model<select id="modelSel"></select></label>
+          <label>VAE<select id="vaeSel"></select></label>
+          <span class="adv-head">LoRA adapters</span>
+          <label>Singer (AR) LoRA<select id="arLora"></select></label>
+          <label>Scale <span class="mono" id="arLoraScaleVal"></span><input type="range" id="arLoraScale" min="0" max="2" step="0.05"></label>
+          <label>Acoustic (NAR) LoRA<select id="narLora"></select></label>
+          <label>Scale <span class="mono" id="narLoraScaleVal"></span><input type="range" id="narLoraScale" min="0" max="2" step="0.05"></label>
+          <span class="adv-head">Score writer</span>
+          <label>Temperature<input type="number" id="abc_temperature" step="0.05" placeholder="0.7"></label>
+          <label>Top-p<input type="number" id="abc_top_p" step="0.01" placeholder="0.9"></label>
+          <label>Top-k<input type="number" id="abc_top_k" step="1" placeholder="30"></label>
+          <span class="adv-head">Singer (semantic tokens)</span>
+          <label>Temperature<input type="number" id="semantic_temperature" step="0.05" placeholder="1.0"></label>
+          <label>Top-p<input type="number" id="semantic_top_p" step="0.01" placeholder="0.95"></label>
+          <label>Top-k<input type="number" id="semantic_top_k" step="1" placeholder="100"></label>
+          <label>Repetition penalty<input type="number" id="semantic_repetition_penalty" step="0.01" placeholder="1.2"></label>
+        </div>
+        <div class="adv-grid ace-only">
+          <label>ACE LoRA<select id="aceLora"></select></label>
+          <label>Scale <span class="mono" id="aceLoraScaleVal"></span><input type="range" id="aceLoraScale" min="0" max="2" step="0.05"></label>
+        </div>
+        <div class="tool-row">
+          <label class="text-btn"><span class="ms">upload</span>Add LoRA (.safetensors)<input type="file" id="loraFile" accept=".safetensors,.gguf,.bin" hidden></label>
+          <button class="text-btn" id="resetAdv"><span class="ms">restart_alt</span>Reset advanced</button>
+        </div>
+      </details>
+
+      <div class="actions sticky">
+        <div class="estimate mono" id="estimate"></div>
+        <button class="btn tonal yue-only" id="planBtn" title="Write the score only — edit it before rendering"><span class="ms">edit_note</span>Score first</button>
+        <button class="btn filled" id="createBtn" title="⌘↵"><span class="ms">play_arrow</span>Create song</button>
+      </div>
+    </div>
+
+    <!-- SCORE -->
+    <div class="tabpane" id="pane-score" role="tabpanel">
+      <div class="source-line" id="scoreSource">No score loaded. Use <b>Score first</b> in Create, <b>Edit score</b> on a song, or paste ABC below.</div>
+      <div class="sheet-wrap">
+        <div class="sheet-tools">
+          <button class="btn tonal small" id="playMelody"><span class="ms">play_arrow</span>Play melody</button>
+          <span class="grow"></span>
+          <button class="icon-btn small" id="zoomOut" aria-label="Smaller notation"><span class="ms">zoom_out</span></button>
+          <button class="icon-btn small" id="zoomIn" aria-label="Larger notation"><span class="ms">zoom_in</span></button>
+        </div>
+        <div class="sheet"><div id="sheet"><div class="empty-sheet">The sheet music appears here.</div></div></div>
+        <div class="sheet-err" id="sheetErr"></div>
+      </div>
+      <div class="card chord-card" id="chordCard"></div>
+      <div class="field">
+        <div class="label-row"><label for="abc">ABC score</label><span class="hint mono" id="abcInfo"></span></div>
+        <textarea id="abc" rows="12" class="mono" spellcheck="false" placeholder="X:1&#10;M:4/4&#10;L:1/16&#10;Q:1/4=100&#10;V: Vocal&#10;K:C&#10;% verse&#10;…"></textarea>
+        <div class="tool-row">
+          <button class="text-btn" id="stripChords" title="Remove chord symbols — for melody mode / covers"><span class="ms">format_strikethrough</span>Melody only</button>
+          <button class="text-btn" id="resetAbc"><span class="ms">undo</span>Original</button>
+          <button class="text-btn" id="copyAbc"><span class="ms">content_copy</span>Copy</button>
+          <button class="text-btn" id="dlAbc"><span class="ms">download</span>.abc</button>
+          <button class="text-btn" id="midiBtn" title="Exact MIDI of the score, shifted by the 1.4 s score-to-audio lead"><span class="ms">piano</span>Export MIDI</button>
+          <button class="text-btn" id="toAgent"><span class="ms">forum</span>Ask agent</button>
+        </div>
+      </div>
+      <div class="card check-card" id="checkCard">
+        <div class="label-row"><b>Check the score</b><span class="hint">voices · headers · sections · tempo &amp; key</span></div>
+        <button class="btn tonal small" id="checkBtn"><span class="ms">rule</span>Run check</button>
+        <div class="check-out" id="checkOut"></div>
+      </div>
+      <div class="note-card">
+        <span class="ms">info</span>
+        <div>Renders with the <b>Style</b> and <b>Lyrics</b> from Create (<a href="#" id="goCreate">edit</a>). Keep lyric lines in step with the vocal melody. Section comments (<code>% chorus</code>) become markers; YuE2 hums through intro/outro/inst sections.</div>
+      </div>
+      <div class="field">
+        <div class="label-row"><label>Use the score as</label></div>
+        <div class="seg small" id="scoreCotSeg"><button data-v="full">Melody + chords</button><button data-v="melody">Melody only</button></div>
+      </div>
+      <div class="actions sticky">
+        <label class="check"><input type="checkbox" id="scoreKeepSeed" checked> same seed</label>
+        <span class="grow"></span>
+        <button class="btn filled" id="renderScoreBtn"><span class="ms">play_arrow</span>Render from score</button>
+      </div>
+    </div>
+
+    <!-- COVER -->
+    <div class="tabpane" id="pane-cover" role="tabpanel">
+      <div class="banner warn" id="coverNotice"><span class="ms">gpp_maybe</span><div><b>Personal use — not cleared for release.</b> A cover reproduces someone else's composition and lyrics; YouTube's terms forbid downloading without permission. Covers are flagged red in Release.</div></div>
+      <div class="dropzone" id="drop">
+        <span class="ms big">library_music</span>
+        <div><b>Drop a song</b> (mp3, m4a, wav, flac) or <label class="link">browse<input type="file" id="coverFile" accept="audio/*" hidden></label></div>
+        <small>Or pick <b>Cover this</b> from a song's Remake menu.</small>
+      </div>
+      <div class="url-row">
+        <span class="ms">link</span>
+        <input type="text" id="coverUrl" placeholder="…or paste a YouTube / Shorts link" aria-label="YouTube link">
+        <button class="btn tonal small" id="fetchBtn"><span class="ms">download</span>Fetch</button>
+      </div>
+      <div class="cover-src" id="coverSrc" hidden>
+        <div class="cover-name"><span class="ms">audio_file</span><span id="coverName"></span></div>
+        <audio id="coverAudio" controls preload="none"></audio>
+      </div>
+      <div class="card describe-card" id="describeCard">
+        <div class="label-row"><b>Describe this track</b><span class="hint">tempo · key · sound tags → a name-free style line</span></div>
+        <button class="btn tonal small" id="describeBtn" disabled><span class="ms">query_stats</span>Describe</button>
+        <div class="describe-out" id="describeOut" hidden></div>
+      </div>
+      <div class="opts">
+        <label class="check"><input type="checkbox" id="coverSep" checked> Isolate vocals before reading lyrics</label>
+        <label class="check"><input type="checkbox" id="coverLyr" checked> Transcribe the lyrics (speech recognition)</label>
+      </div>
+      <button class="btn tonal wide" id="transcribeBtn" disabled><span class="ms">graphic_eq</span>Transcribe melody &amp; lyrics</button>
+      <div class="cover-results" id="coverResults" hidden>
+        <div class="field">
+          <div class="label-row"><label>Melody score</label><span class="hint">transcribed melody · chords removed</span>
+            <button class="text-btn" id="coverOpenScore"><span class="ms">open_in_new</span>Open in Score</button></div>
+          <textarea id="coverAbc" rows="6" class="mono" spellcheck="false"></textarea>
+        </div>
+        <div class="field">
+          <div class="label-row"><label>Lyrics</label><span class="hint">check the words · fix the [sections]</span></div>
+          <textarea id="coverLyrics" rows="10"></textarea>
+        </div>
+      </div>
+      <div class="card cover2-card" id="cover2Card"></div>
+      <div class="field">
+        <div class="label-row"><label for="coverStyle">New style</label><button class="text-btn" id="coverFromBuilder" title="Use the Create tab's style line"><span class="ms">input</span>From Create</button></div>
+        <textarea id="coverStyle" rows="3" placeholder="Jazz-funk, warm lead vocal, Rhodes piano, electric bass, tight drums"></textarea>
+      </div>
+      <div class="actions sticky">
+        <span class="grow"></span>
+        <button class="btn filled" id="coverBtn" disabled><span class="ms">play_arrow</span>Make cover</button>
+      </div>
+    </div>
+
+    <!-- MIX & MASTER -->
+    <div class="tabpane" id="pane-mix" role="tabpanel">
+      <div class="source-line" id="mixSource">Select a song to meter and master it.</div>
+      <div class="field">
+        <div class="label-row"><label>Listen</label><span class="hint">A/B keeps the playhead</span></div>
+        <div class="seg small ab-seg" id="abSeg" role="radiogroup" aria-label="Playback source"></div>
+      </div>
+      <div class="card meters" id="meters"></div>
+      <div class="card" id="masterCard">
+        <div class="label-row"><b>Master</b><span class="hint">true peak ≤ −1.2 dBTP</span></div>
+        <div class="preset-cards" id="presetCards" role="radiogroup" aria-label="Mastering preset"></div>
+        <label class="stack">Target loudness <span class="mono" id="mTargetVal"></span><input type="range" id="mTarget" min="-20" max="-8" step="0.5"></label>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="mAir"> Air <small>gentle top lift</small></label>
+          <label class="check"><input type="checkbox" id="mDeharsh"> De-harsh <small>tame 2–5 kHz</small></label>
+          <label class="check"><input type="checkbox" id="mMono"> Mono bass <small>below ~120 Hz</small></label>
+        </div>
+        <label class="stack">Source<select id="mSource"></select></label>
+        <button class="btn filled wide" id="masterBtn"><span class="ms">equalizer</span>Master</button>
+        <div class="masters" id="mastersList"></div>
+      </div>
+      <div class="card mixer-card" id="stemMixCard"></div>
+      <div class="rel-sep"><span>Fix and polish</span></div>
+      <div class="card lab2-card" id="stereoCard"></div>
+      <div class="card lab2-card" id="refCard"></div>
+      <div class="card finish-card" id="airCard"></div>
+      <div class="card lab2-card" id="restoreCard"></div>
+      <div class="rel-sep"><span>Pull out parts</span></div>
+      <div class="card finish-card" id="extractCard"></div>
+      <div class="card" id="midiCard">
+        <div class="label-row"><b>Audio to MIDI</b><span class="hint">experimental</span></div>
+        <div class="tool-row"><select id="midiSource" aria-label="MIDI source"></select><button class="btn tonal small" id="audioMidiBtn"><span class="ms">piano</span>Transcribe</button></div>
+        <div class="file-list" id="midiList"></div>
+      </div>
+    </div>
+
+    <!-- RELEASE -->
+    <div class="tabpane" id="pane-release" role="tabpanel">
+      <div class="source-line" id="relSource">Select a song.</div>
+      <div class="card light-card" id="relLight"></div>
+      <div class="note-card"><span class="ms">info</span><div>Informational, not legal advice. Licence texts checked <b id="relVerified">—</b>. Rules change — confirm with the platform and your distributor.</div></div>
+      <div class="relpack" id="relPack"></div>
+      <div class="card lab2-card" id="videoCard"></div>
+      <div class="rel-sep" id="relSep"><span>Rights, credits &amp; single files</span></div>
+      <div class="card" id="infoCard">
+        <div class="label-row"><b>Song info</b></div>
+        <div class="row2">
+          <label class="stack">Project<input type="text" id="relProject" list="projectList" placeholder="e.g. Album 1"></label>
+          <label class="stack">Artist<input type="text" id="relArtist" placeholder="artist name"></label>
+        </div>
+        <datalist id="projectList"></datalist>
+        <label class="stack">Tags<input type="text" id="relTags" placeholder="comma separated"></label>
+        <label class="stack">Notes<textarea id="relNotes" rows="2"></textarea></label>
+        <button class="btn tonal small" id="relSave"><span class="ms">save</span>Save info</button>
+      </div>
+      <div class="card" id="authCard">
+        <div class="label-row"><b>Authorship</b><span class="hint">who made each element</span></div>
+        <div class="auth-grid" id="authGrid"></div>
+        <button class="btn tonal small" id="authSave"><span class="ms">save</span>Save authorship</button>
+      </div>
+      <div class="card" id="logCard">
+        <div class="label-row"><b>Edit log</b><span class="hint">human edits strengthen authorship</span></div>
+        <ol class="edit-log" id="editLog"></ol>
+        <div class="tool-row"><input type="text" id="editNote" placeholder="What did you change? e.g. rewrote verse 2" aria-label="Edit log entry"><button class="btn tonal small" id="editAdd"><span class="ms">add</span>Log</button></div>
+      </div>
+      <div class="card" id="discCard">
+        <div class="label-row"><b>Disclosure</b></div>
+        <div id="disclosures"></div>
+      </div>
+      <div class="card" id="platCard">
+        <div class="label-row"><b>Platforms</b><span class="hint" id="platDate"></span></div>
+        <div class="platforms" id="platforms"></div>
+      </div>
+      <div class="card" id="exportCard">
+        <div class="label-row"><b>Export</b><span class="hint">tagged: title, artist, AI disclosure, lyrics</span></div>
+        <div class="row2">
+          <label class="stack">Format<select id="exFmt"></select></label>
+          <label class="stack">Source<select id="exSource"></select></label>
+        </div>
+        <div class="row2">
+          <label class="stack">Artist<input type="text" id="exArtist"></label>
+          <label class="stack">Album<input type="text" id="exAlbum"></label>
+        </div>
+        <button class="btn tonal wide" id="exportBtn"><span class="ms">ios_share</span>Export</button>
+        <div class="file-list" id="exportOut"></div>
+      </div>
+      <div class="card" id="bundleCard">
+        <div class="label-row"><b>Release bundle</b><span class="hint" title="best master, score, MIDI, provenance, licences, disclosure, lyrics, stems">master · score · MIDI · provenance · licences</span></div>
+        <label class="check"><input type="checkbox" id="bundleStems" checked> include stems</label>
+        <button class="btn filled wide" id="bundleBtn"><span class="ms">folder_zip</span>Release bundle (zip)</button>
+        <div class="file-list" id="bundleOut"></div>
+      </div>
+    </div>
+
+    <!-- AGENT -->
+    <div class="tabpane" id="pane-agent" role="tabpanel">
+      <div class="source-line" id="agentSource">Select a song (or load a score) — the agent edits its style, lyrics and score.</div>
+      <div class="field">
+        <div class="label-row"><label for="feedback">What should change?</label><span class="hint" id="agentHint"></span></div>
+        <textarea id="feedback" rows="5" placeholder="Make it a jazz ballad with a tenor sax solo after the second chorus, keep the melody."></textarea>
+        <div class="chips" id="agentChips"></div>
+      </div>
+      <button class="btn tonal wide" id="agentBtn"><span class="ms">forum</span>Ask the agent</button>
+      <div class="agent-out" id="agentOut" hidden>
+        <div class="summary" id="agentSummary"></div>
+        <details><summary>Style</summary><textarea id="agentStyle" rows="3"></textarea></details>
+        <details><summary>Lyrics</summary><textarea id="agentLyrics" rows="10"></textarea></details>
+        <details><summary>Score</summary><textarea id="agentAbc" rows="12" class="mono" spellcheck="false"></textarea></details>
+        <div class="tool-row"><button class="text-btn" id="agentToEditors"><span class="ms">move_down</span>Load into Create + Score</button></div>
+      </div>
+      <details class="card advanced" id="agentManual">
+        <summary><span class="ms">content_paste</span>Use another assistant</summary>
+        <p class="small">Copy the prompt, paste it into any assistant, then paste its JSON answer here.</p>
+        <button class="text-btn" id="agentCopy"><span class="ms">content_copy</span>Copy prompt</button>
+        <textarea id="agentPaste" rows="4" class="mono" placeholder='{"summary": "...", "style": "...", "lyrics": "...", "abc": "..."}'></textarea>
+        <button class="text-btn" id="agentApplyPaste"><span class="ms">check</span>Use pasted answer</button>
+      </details>
+      <div class="actions sticky">
+        <label class="check"><input type="checkbox" id="agentKeepSeed" checked> same seed</label>
+        <span class="grow"></span>
+        <button class="btn filled" id="agentRender" disabled><span class="ms">play_arrow</span>Render revision</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============================================================== dock -->
+  <footer class="dock" id="dock" aria-label="Job queue">
+    <div class="dock-head"><span class="ms">queue_music</span><b>Queue</b><span class="mono" id="queueCount"></span></div>
+    <div class="jobs" id="jobs" aria-live="polite"></div>
+  </footer>
+</div>
+
+<audio id="audio" preload="auto"></audio>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<dialog id="help" aria-labelledby="helpTitle">
+  <div class="help-grid">
+    <div>
+      <h3 id="helpTitle">Keyboard</h3>
+      <dl class="keys" id="keysList"></dl>
+    </div>
+    <div>
+      <h3>How the studio works</h3>
+      <ul>
+        <li><b>YuE2</b> writes an ABC <b>score</b> (melody, chords, sections), sings it as semantic tokens (25 per second), renders acoustics and decodes 48 kHz stereo. Remakes, region replace and extend reuse the saved tokens.</li>
+        <li><b>ACE-Step 1.5</b> drafts fast (≈ 16 s + 1 s per second of audio), sings 50+ languages, takes a reference recording for timbre, and repaints or extends any audio. MIT licence.</li>
+        <li><b>Regions</b>: drag on the waveform; edges snap to sections. Replace (YuE2, experimental), Repaint (ACE-Step), Redo from the playhead, Extend.</li>
+        <li><b>QC</b>: each take is checked — length, ending, dropouts, peaks, vocals per section, lyric match, loops. A flagged loop can be fixed from that point.</li>
+        <li><b>Mix &amp; Master</b>: meters (LUFS, LRA, true peak, PLR, correlation, band balance), presets with true peak ≤ −1.2 dBTP, stems with a printable balance.</li>
+        <li><b>Release</b>: licence light, authorship, disclosure texts and a dated platform matrix — informational, not legal advice.</li>
+        <li><b>Vocal · Groove · Emotion</b>: each song also has a pitch lane with tuning and voice tools, a groove page with playable drum kits, and listening notes with an emotion arc. Most tools make a new <b>version</b>; compare with A/B and keep the one you like.</li>
+      </ul>
+    </div>
+  </div>
+  <form method="dialog"><button class="btn filled">Got it</button></form>
+</dialog>
+
+<div class="menu row-menu" id="rowMenu" role="menu" aria-label="Song actions" hidden></div>
+
+<dialog id="confirmDlg" class="confirm-dlg" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+  <div class="confirm-h"><span class="ms">delete_forever</span><h3 id="confirmTitle">Delete?</h3></div>
+  <div id="confirmBody"></div>
+  <div class="confirm-acts"><button class="btn tonal" id="confirmCancel">Cancel</button><button class="btn danger" id="confirmOk"><span class="ms">delete</span><span class="lbl">Delete</span></button></div>
+</dialog>
+
+<div class="kara" id="kara" hidden role="dialog" aria-modal="true" aria-label="Karaoke"></div>
+
+<dialog id="libMap" class="libmap-dlg" aria-labelledby="libMapTitle">
+  <div class="libmap-h"><span class="ms">scatter_plot</span><b id="libMapTitle">Library map</b><span class="muted" id="libMapSub">songs placed by how they sound: close together means similar</span><span class="grow"></span>
+    <form method="dialog"><button class="icon-btn small" aria-label="Close"><span class="ms">close</span></button></form></div>
+  <div class="libmap-body" id="libMapBody"></div>
+</dialog>
+
+<script src="vendor/abcjs-basic-min.js"></script>
+<script src="data.js"></script>
+<script src="app.js"></script>
+<script src="arrange.js"></script>
+<script src="panels.js"></script>
+<script src="emochart.js"></script>
+<script src="emotion.js"></script>
+<script src="lab.js"></script>
+<script src="lab-groove.js"></script>
+<script src="lab-vocal.js"></script>
+<script src="lab-understand.js"></script>
+<script src="lab-atlas.js"></script>
+<script src="lab-panels.js"></script>
+<script src="lab2.js"></script>
+<script src="lab2-mix.js"></script>
+<script src="lab2-insight.js"></script>
+<script src="lab2-create.js"></script>
+<script src="lab2-share.js"></script>
+<script src="fold.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

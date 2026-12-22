@@ -1,0 +1,236 @@
+# Romanised Hindi / Urdu / Punjabi song vocabulary for the lyric lab's rhyme suggestions (lab/lyriclab.py).
+# Written for this studio. Spelling follows common film-lyric romanisation (aa, ee, oo for long vowels); the lyric lab
+# normalises spelling variants itself (-iyaan/-iyan, -aa/-a, nasal endings), so one spelling per word is enough.
+# A line "[hi]", "[ur]" or "[pa]" sets the language tag of the words below it (hi = Hindi/Hindustani, ur = Urdu
+# poetic diction, pa = Punjabi). Words are separated by spaces.
+
+[hi]
+# love, heart, longing
+pyaar pyar prem ishq mohabbat chaahat chahat aashiqui dil dilbar dildaar dilruba jaan jaana jaaneman jaanam
+sanam saajan sajna sajni saathi saath humsafar hamdam mehboob mehbooba yaar yaara yaaron dost dosti
+preet preetam piya piyaa balam baalam saiyaan saiyan sajan mitwa mitra rasiya rasiyaa
+dhadkan dhadke dhadakna dhadakta dhadakti dhadkane dhadkanein
+intezaar intzaar intazaar talaash aarzoo arzoo tamanna khwaahish khwahish armaan armaanon
+judaai judai bichhdan bichhad bichhde bichhda bichhdi milan milna mile mila mili milke milenge milte
+yaad yaadein yaadon yaadein yaadon tanhaai tanhai akela akele akeli tanha
+dard dukh gham ghum sitam zakhm aansoo aansu ashq rona roye royi roya rote rulaana rulaaye
+khushi khushiyaan muskaan muskaana muskuraana muskuraaye hansi hansna hanse hansti hansta
+wafa bewafa bewafaai vaada waada vaade waade kasam kasme qasam qasmein
+nazar nazarein nazaron nigaah nigaahein nigahon aankh aankhen aankhon ankhiyaan ankhiyon palkein palkon
+chehra chehre mukhda mukhde honth hothon labon lab zulf zulfein zulfon gesu kangan kangna chudi chudiyaan
+payal paayal jhumka bindiya bindi kajal kaajal gajra mehendi mehndi sindoor ghunghat chunari chunar dupatta
+aanchal aanchal doli baraat shehnaai sehra mandap phere
+# nature, time, places
+chaand chanda chandni chaandni chandaniya sitaare sitaron taare taaron suraj sooraj dhoop chhaanv chhaon
+raat raatein raaton din dino shaam savera subah sawera sanjh saanjh bhor pehar dopahar
+baadal badal badra badariya baarish barsaat barkha boondein boond saawan sawan bhaadon phaagun basant bahaar
+hawa hawaayein hawaaon pawan purvaiya pawan jhonka jhonke toofaan aandhi bijli
+nadiya nadi dariya dariyaa samandar saagar sagar lehar lehrein kinaara kinare kinaaron sahil
+parbat pahaad pahar ghaati vaadi wadi jungle jangal ban van bagiya baagh bageecha phool phoolon kali kaliyaan
+gulaab gulab champa chameli mogra kamal titli titliyaan bhanwra koyal mor morni papiha bulbul chidiya
+gaon gaanv shehar sheher galiyaan gali galiyon aangan chaukhat dehleez deewar deewaren chhat ghar gharon
+raah raahein raahon raasta raaste rasta safar musafir manzil manzilein kaarvaan karwan sapna sapne sapnon
+khwaab khwaabon khwab neend nindiya lori jaagna jaage jaagi soya soye soyi
+duniya zamaana zamana jahaan jahan sansaar aasmaan asmaan aasman zameen dharti dharati mitti
+pal palon lamha lamhe lamhon ghadi ghadiyaan waqt samay kal aaj abhi kabhi sada hamesha umar umr zindagi
+jeevan jeena jeene jiye jiya jiyo maut marna marne mare mara mari
+# devotion, spirit
+bhagwaan bhagwan ishwar prabhu prabhuji raam ram shyaam shyam krishna kanha kanhaiya murari girdhar
+mohan gopal govind hari har shiv shankar bhole mahadev shambhu gauri parvati ganga jamuna yamuna
+mandir pooja puja aarti deepak diya diye jyoti jot dhyaan bhakti bhajan kirtan naam simran
+maula khuda rab rabba allah moula dua duaayein ibaadat sajda sajde karam rehmat noor
+# action words (rhyme-rich verb forms)
+aaja aao aana aaye aayi aaya aate aati aata jaana jaaye jaayi jaaya jaate jaati jaata jaao
+gaana gaaye gaayi gaaya gaate gaati gaata gaao sunana sunaaye sunaaya sunaao suno sunle
+dekhna dekhe dekhi dekha dekhoon dekhoge dekhenge kehna kahe kahi kaha kehte kehti kehta kaho
+chalna chale chali chala chalo chalte chalti chalta chalenge bulaana bulaaye bulaaya bulaao
+manaana manaaye manaaya manaao sajaana sajaaye sajaaya sajaao jalaana jalaaye jalaaya jalaao
+bujhaana bujhaaye bulaate milaana milaaye milaaya chhupaana chhupaaye chhupaaya chhupaao
+lagana lage lagi laga lagta lagti lagte lagaana lagaaye lagaaya thaamna thaame thaama thaami
+rukna ruke ruki ruka ruko rokna roke roka roki tootna toote tooti toota todna tode toda todi
+chhodna chhode chhoda chhodi jodna jode joda jodi mudna mude muda mudi
+bhoolna bhoole bhoola bhooli bhulaana bhulaaye bhulaaya sochna soche socha sochi samajhna samjhe samjha samjhi
+nibhaana nibhaaye nibhaaya nachna naache naacha naachi nachaana nachaaye jhoomna jhoome jhooma jhoomi
+udna ude uda udi udaana udaaye girna gire gira giri uthna uthe utha uthi uthaana uthaaye
+barasna barse barsa barsi tarasna tarse tarsa tarsi bhatakna bhatke bhatka bhatki
+chamakna chamke chamka chamki mehekna mehke mehka mehki khilna khile khila khili
+# feelings and qualities
+pagal paagal deewana deewani diwana diwani mastaana mastani mast masti nasha nashe nashila nashili
+haseen hasin haseena haseenon khoobsurat sundar sundari pyaara pyaari pyaare meetha meethi meethe
+bholi bhola bhole nadaan naadaan anjaana anjaani anjaane begaana begaani begaane
+sachcha sachchi sachche jhootha jhoothi jhoothe sach jhooth dhokha dhoka
+dheere dheere dheema halka halki gehra gehri gehre roshan roshni andhera andheri andhere ujaala ujaale
+garmi sardi thandi thanda thande garam naram narm komal kathor
+sharam sharmaana sharmaaye sharmaaya sharmaati laaj haya ada adaa adaayein naazuk najuk nakhre nakhra
+gussa ruthna roothna roothe rootha roothi manaana manaaye
+dil-e-naadaan beqaraar beqarar qaraar karaar sukoon sukun chain bechain bechaini
+# common rhyme-word families
+kahaani kahani nishaani nishani deewaani jawaani jawani rawaani paani pani raani rani suhaani suhani purani
+mastaani zubaani zabaani meharbaani nadaani diwaani kurbaani qurbaani
+sitaara sitaara nazaara nazara sahaara sahara kinaara kinara dobaara dubara bechaara bechara
+tumhaara tumhara hamaara hamara humara tera mera sajna apna sapna
+rehna rehne rehti rehta hona hone hoti hota khona khone khoti khota rona rone roti rota
+paana paaye paaya paao khaana khaaye khaaya khaao
+milan chaman gagan pavan lagan agan jalan magan sajan nayan nain naina nainon bain chain rain
+rang rangon rangeela rangeeli rangrez sang sangam tarang umang patang mridang
+dhun dhoon dhuni gun gunon sun sunna sune suna suni
+pyaasa pyaasi pyaase aas aasha asha nirasha vishwaas vishwas paas paas aas pas khaas udaas udaasi
+dor dori chor chori mor shor ghanghor or bhor
+ghata ghataayein ghataaon hawa dawa dua sada wafa jafa khafa fizaa fiza sabaa saba
+jahaan aasmaan armaan meherbaan pehchaan pehchan imtihaan imtihan nishaan toofaan toofan qurbaan kurbaan
+bayaan bayan zubaan zuban kaarwaan dastaan daastaan daastan
+dil-ruba dilruba raahat rahat ibaadat aadat aadatein qayamat kayamat sharaarat sharaarat shikaayat shikayat
+mulaaqaat mulakat baat baatein baaton raat saath haath jazbaat halaat kaaynaat sougaat
+ankhiyaan batiyaan ratiyaan sakhiyaan galiyaan kaliyaan gaaliyaan pariyaan bijuriyaan sakhiyaan
+banjara banjaare awaara awaare aawara bechaara
+bekhabar bekhabri khabar sehar safar nazar asar magar dagar shehar kehar hunar kadar qadar
+mausam mausam sargam humdum sanam sitam karam janam dharam bharam sharam
+hai hain nahin nahi kahin kahi yahin yahi wahin wahi kabhi sabhi abhi tabhi jabhi
+[ur]
+# Urdu poetic diction (ghazal, qawwali, filmi Urdu)
+mehfil mehfilein mehfilon shama parwaana parwane parwaanon jaam saaqi saki maikhaana maikhane mai
+dilbar-e-jaan dil-e-bekaraar ishq-e-haqeeqi junoon junun jununi aashufta deedaar didaar deedar
+tasavvur khayaal khayal khayaalon jamaal kamaal visaal wisaal hilaal malaal sawaal sawal jawaab jawab
+hijr firaaq firaq wasl ulfat nafrat hasrat hasratein qismat kismat muqaddar mukaddar taqdeer takdeer
+tasveer taqreer zanjeer zameer jaageer heer raanjha ranjha laila majnu shirin farhaad sohni mahiwaal
+nazaakat nafaasat sadaaqat inaayat hidaayat ijaazat izzat dauat daulat shohrat
+gulshan gulistaan gulshan chaman gulzaar bahaarein khizaan fizaayein
+dariya-dil aashiyaana aashiyaan ashiyana mehmaan mezbaan
+qaatil katil qaatilaana zaalim zalim sitamgar sitamgaar dilbaro
+dilnashin nazneen mehjabeen mahjabeen dilnasheen pardanasheen
+[pa]
+# Punjabi words and forms
+mahi maahi maahiya mahiya maahiyaa dhola dholna dhol dholak dhoolan sohna sohni sohneya sohniye sohniya
+heeriye heer ranjhan ranjhana ranjheya mitra mittra mitran yaara yaaran yaarian yaariyaan
+kudi kudiyaan munda munde mundeya gabru jatt jatti jattiye jattan pind pinda pindan
+haaniyaan haaniya haaneya haani mehram mehrma sajjna sajjan sajna sajnaa sajjanaa vey ve ni nee
+ankh akh akhiyan akkhiyan akhiyaan nain naina nainaan
+dil dila dilan dilaan jind jindri jinde jindiye jaan jaana jaane jaaniye
+pyaar pyaar-ae ishq ishqa ishqe chaa chaawaan chaanve
+chann channa channa channeya channa-ve chaanan chanani chandni taare taareyan
+raat raatan raatein raati din dinaan saanjh shaam vela vele sawere savere tadke
+mitti mittiye dharti khet khetan kheti kanak sarson sarhon pipal pippal tahli kikkar beri
+nadi nadiyan darya dariya ravi chenab jehlum satluj beas pani paani
+gali galiyan galiyaan vehda vehde kotha kothe banere banera chubara chaubara
+charkha charkhe tind trinjan phulkari parande paranda jhanjar jhanjran chooda chooriyaan kangna
+giddha bhangra boliyan boli tappe tappa mahiya dhamaal luddi jhoomar sammi
+dhol dholi dagga tumbi algoze chimta sarangi
+aaja aaja-ve aave aaveen aayi aaya aaiyaan jaave jaavein jaayi jaaya jaanda jaandi jaande
+gaave gaavein gaandi gaanda gaande vekhan vekhe vekhi vekheya vekhda vekhdi vekhde
+takkdi takdi takda takde takkna rondi ronda ronde rovan roveya hasdi hasda hasde hassna
+nachdi nachda nachde nachna nachiye nachaawe nach nachle
+kehndi kehnda kehnde kehna keha kehndeyan sundi sunda sunde sunna suneya
+milda mildi milde milna mileya milange milaange
+chalda chaldi chalde chalna chaleya chaliye tur turda turdi turde turna tureya
+yaad yaadan yaadaan yaadein chete cheta chetay bhulna bhul bhulda bhuldi bhulde bhulaave
+judaayi judaiyan vichhoda vichhode vichhad vichhde vichhdeya tadap tadpe tadpa tadapdi tadapda
+pardes pardesi pardesiya pardesiyaa pardesan watan watna watan-ve ghar ghare gharan
+chitthi chitthiyaan sandesa sandese sunehe suneha khat khatt
+rabb rabba rabbaa rab rabbiya wahe waheguru guru gurbani ardaas ardas sewa simran naam
+mela mele melan rang rangle rangla ranglaa rangeela shaan maan pehchaan aan baan jaan
+haaye haye haai hai ae ve oye balle shava hoye bolo
+gabhru gabroo jawaani jawaniyan naddi naddiyan mutiyaar mutiyaaran
+sohna-ve dilbar dildaar sardaar sardaara sardaaran sardarni
+tera teri tere mera meri mere sada saadi saade tuhada tuhadi tuhade ohda ohdi ohde
+kithe kitthe jithe othe ethe kidhar ithe uthe hun ajj kal kadi sadaa
+chaa chaaye chaaon chhaan chhaaon dhupp dhup thandi thand garmi
+saun saawan baddal baddli baarish minh kani kaniyan
+haan haanji naa nahi nai hor horr thoda thodi bahut bada badi
+[hi]
+# family, people
+maa maiya mayya ammi amma baba babul bapu pita pitaji bhai bhaiya behna behen bahana didi beta beti bitiya
+lalla lalna munni chhoti chhota bachpan bachche bachpana jawaani budhaapa dadi nani dada nana chacha mama
+mausi bua saheli sakhi sakhiyan humjoli bandhu bandhan rishta rishte rishton naata naate parivaar
+dulha dulhan dulhaniya bahu sasural maayka maika pardesi pardesiya pardes videsh desh watan
+raja raani rajkumari rajkumar shehzaada shehzaadi badshah malika jogi jogan jogiya fakeer faqeer sadhu sant
+# festivals, colours, things
+holi diwali deewali teej karva raksha rakhi lohri baisakhi eid mela melaa jhoola jhoole jhoolna
+laal hara hari peela neela neeli kaala kaali safed gulaabi kesariya kesari basanti dhaani sunehra sunehri
+rang rangon rangreza rangeen rangeeli abeer gulaal pichkaari phuhaar
+sona sone chaandi heera moti motiyon gehna gehne kangan payal jhaanjhar
+chitthi patri sandesa sandes paigaam khat diya baati baati lau loh thaali
+roti makhan doodh dahi chai ladoo mithai kheer gud shakkar mishri shehad
+# body, gesture
+haath haathon baahein baahon kandha kaandhe gaal gaalon maatha maathe maang maathe
+kadam kadmon pair paon paanv chaal chaalein mehndi aangan
+saans saansein saanson jism badan tan man mann rooh ruh aatma jaan
+# more verb families: -ega/-egi/-enge, -kar, -ke, -ta hai
+aayega aayegi aayenge jaayega jaayegi jaayenge gaayega gaayegi gaayenge milega milegi milenge
+rahega rahegi rahenge hoga hogi honge karega karegi karenge sunega sunegi sunenge
+dekhega dekhegi dekhenge chalega chalegi chalenge mehkega mehkegi barsega barsegi
+bulaayega bulaayegi manaayega manaayegi sataayega sataayegi rulaayega rulaayegi
+aakar jaakar milkar ruk kar dekhkar sunkar hanskar rokar jaagkar sokar chalkar
+aake jaake milke rukke dekhke sunke hanske roke jaagke soke
+karna kare kara kari karo karte karti karta karenge karaaye karaaya
+sataana sataaye sataaya sataao rulaana rulaaye rulaaya hasaana hasaaye hasaaya
+bataana bataaye bataaya bataao chhupaana jataana jataaye jataaya
+tadapna tadpe tadpa tadpi tadpaaye tadpaana tadpaaya
+sulagna sulge sulga sulgi dahakna dahke dahka dahki
+behekna behke behka behki saja sajaa sajaayi sajaaye sajna sajne saje saji
+jhukna jhuke jhuka jhuki jhukaaye jhukaaya uljhna uljhe uljha uljhi suljhe suljha
+pukaarna pukaare pukaara pukaari pukaaro nihaarna nihaare nihaara nihaari sanwaarna sanwaare sanwaara sanwaari
+guzarna guzre guzra guzri guzaarna guzaare guzaara bikharna bikhre bikhra bikhri nikharna nikhre nikhra nikhri
+sambhalna sambhle sambhla sambhli machalna machle machla machli pighalna pighle pighla pighli
+badalna badle badla badli nikalna nikle nikla nikli phisalna phisle phisla phisli
+# more nouns and rhyme fodder
+kahaaniyaan nishaaniyaan meharbaaniyaan rawaaniyaan pareshaaniyaan veeraaniyaan
+dooriyaan majbooriyaan nazdeekiyaan khamoshiyaan madhoshiyaan sargoshiyaan betaabiyaan
+parchhaayi parchhaaiyaan gehraai gehraaiyaan uchaai sachaai sachchaai rusvaai ruswaai tanhaaiyaan
+angdaai angdaaiyaan shehnaaiyaan purvaai jag-hasaai
+deewaangi deewangi aawaargi aavaargi zindagi bandagi saadgi taazgi naaraazgi
+roshni chandni raagini ragini kaamini daamini yamini saajni chaandni
+khaamoshi madhoshi behoshi sargoshi gumsum chupke chupchaap
+dhadkanon saanson lamhon raaton baaton yaadon waadon iraadon
+pyaasi aankhen bheegi palkein
+bheegna bheege bheega bheegi bhigona bhigoye
+pehla pehli pehle aakhri aakhiri aakhir shuru ant
+akela tanha akelapan sooni soona soone veeraan sunsaan
+zakhmi ghayal majboor majboori door doori paas nazdeek qareeb kareeb naseeb nasib habeeb raqeeb
+mazboot kamzor kamzori zor shor chor bhor
+fasaana fasana afsaana afsana taraana tarana zamaana bahaana bahana thikaana thikana nishaana nishana
+diwaana parwaana mastaana anjaana begaana purana puraana suhaana suhana
+aashiyaana shaamiyaana dastaana khazaana khajaana
+gungunaana gungunaaye gungunaaya gunguna
+geet geeton sangeet meet manmeet preet reet jeet haar haare haara haari
+sur suron taal taalon lay laya raag raagon raagini bandish alaap taan gaayak gaayaki
+saaz saazon awaaz aawaz awaazein andaaz andaz naaz raaz parwaaz humraaz
+nagma nagme naghma tarannum ghazal ghazlein nazm nazmein sher shayari shaayar shaayari kalaam
+rooh-e-dil aaine aaina aaine-se aainaa shisha sheesha sheeshe patthar dariya
+qaafila kaafila silsila silsile faasla faasle hausla hausle faisla faisle sila sile gila gile
+kaash kaasha talaash talaashi aakaash akash prakaash parkash
+umeed ummeed umeedein navid naseeb
+jhilmil timtim chhamchham rimjhim jhumjhum chhanchhan tiptip dhakdhak
+# English loanwords common in Hindi pop lyrics
+party baby honey feeling dance music style crazy dj disco filmy jaanu shona babu
+[pa]
+# more Punjabi
+sohneyo mittheya mitthi mitthe kaudi kaude khatti khatta
+ghutt ghutti jadon tadon kadon jiven kiven ehna ohna ehnu ohnu tenu menu sanu tuhanu
+tainu mainu sainu sadde tere-naal mere-naal naal naale
+chhad chhadd chhadda chhaddi chhaddeya rakh rakhda rakhdi rakhde rakhleya
+ditta ditti ditte dena dendi denda dende laina laindi lainda lainde leya
+peeta peeti peete peena peendi peenda peende khaana khaandi khaanda
+aakhe aakhdi aakhda aakhde aakheya bulaave bulaundi bulaunda bulaunde
+manaave manaundi manaunda sataave sataundi sataunda rovaave rovaundi
+jaagan jaagdi jaagda jaagde jaageya sona sondi sonda sonde
+haasa haase haasiyan hanjhu hanju hanjuaan hanjuan athru athrun
+dard dardaan peed peedan vichhode tadpaave tadpaundi
+akhaan akkhan bullhan bulli bullian galla gallan gallaan gall
+mukhda mukhde mukh chehra chehre roop roopa roopan
+jutti juttiyan kurta kurti salwaar suit pagg pagri paggan dastaar chunni chunniyan
+mehndi mehndiyan sagan shagan doli dolian vidaai baaraat jaanj
+gaddi gaddiyan truck tractor jeep raahan raaheyan sadkan sadak pulli
+pinda pindaan shehar shehraan des desan pardesaan
+khushiyan khushiyaan gamaan gham mehfil mehfilaan
+sajjna sajjne sajjnaa sajjanaa vairi vairiya dushman yaar-beli beli belia
+dhee dheeyan dheeye putt puttar puttra beba bebe bapu bapuji veer veera veerji bhaabi paaji
+lagda lagdi lagde lagge laggi laggeya lag lagan
+sachi sachiyan sach-much jhooth jhoothi
+ishqan ishqaan ishqe-di vaasta vaaste rastaa raste raah raahaan
+safar musafar manzil manzilaan sapne sapneyan supne supneyan
+eh oh ae o aa jaa kar karde kardi karda kareya karange
+naale aape aapan apne apni apna saare saari saara sabh sabbh
+dila dilaa dilla jindey jindeye jaaniyan jaaniye mahiya-ve
+saun-maheena sawan-di jhadi teeyan teeyaan peengh peenghan
+kikli kiklee gidhha boli-ve
+rabb-ne rabb-da mehar mehran kirpa ardaasan
