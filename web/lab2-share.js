@@ -34,7 +34,7 @@ function videoRender() {
     const bad = (v.checks || []).filter(c => isObj(c) && c.ok === false);
     return `<div class="vid${port ? " port" : ""}"><video src="${esc(url)}" controls preload="metadata" playsinline ${v.poster ? `poster="${esc(v.poster)}"` : ""}></video>
       <div class="vid-meta"><b>${/short/i.test(v.kind || "") ? "Short" : "Lyric video"}${isNum(v.seconds) ? " · " + fmt(v.seconds) : ""}</b><small class="mono">${[v.size || v.aspect, isNum(v.width) ? v.width + "×" + v.height : "", isNum(v.start) && v.start > 0.5 ? `from ${fmt(v.start)}` : "", v.style ? LOOK[v.style] || v.style : "", v.created ? ago(v.created) + " ago" : ""].filter(Boolean).join(" · ")}</small>
-      ${v.timing ? `<small class="muted">Lyrics ${v.timing === "aligned" ? "timed to the voice" : v.timing === "heard" ? "timed from the take check" : "placed by section"}</small>` : ""}
+      ${v.timing ? `<small class="muted">Lyrics ${timingWord(v.timing)}</small>` : ""}
       ${bad.length ? `<small class="muted" style="color:var(--warn)">${bad.map(c => esc(c.text || c.id)).join(" · ")}</small>` : v.ok ? `<small class="muted">Checked: resolution, codecs, length, fast start</small>` : ""}
       <div class="vid-acts"><a class="text-btn" href="${esc(v.download || withQ(url, "download=1"))}" download><span class="ms">download</span>MP4</a>${x2Has("clipDelete") ? `<button class="icon-btn small" data-del="${esc(v.name)}" aria-label="Delete this video" title="Delete this video"><span class="ms">delete</span></button>` : ""}</div></div></div>`; };
   card.innerHTML = `<div class="label-row"><b><span class="ms ic">movie</span>Lyric video &amp; Shorts</b><span class="hint">MP4 · cover art, waveform, synced lyrics</span></div>
@@ -70,6 +70,7 @@ lab2CapsChanged = function () { _cc3(); share2Wire(); karaPrepWire(); };
 // ================================================================== karaoke
 const K = { open: false, id: null, lines: [], notes: [], el: null, src: "", mode: "", mic: null, an: null, buf: null, stream: null, raf: 0, trail: [], scores: [], hits: 0, tot: 0, li: -1, guide: false,
   saved: false, best: null, latency: 0.12, lo: 48, hi: 76, err: "", micErr: "", flash: null, run: 0, drawn: "", was: null, asking: false };
+const timingWord = t => /^aligned/.test(t) ? "timed to the voice" : t === "score" ? "timed from the score" : t === "heard" ? "timed from the take check" : "placed by section";
 const kt = () => (K.el ? K.el.currentTime : audio.currentTime) || 0;
 const kPlaying = () => (K.el ? !K.el.paused : !audio.paused);
 async function karaOpen() {
@@ -127,7 +128,7 @@ async function karaLoad(m, gone) {
   else K.mode = "mix";
   if (K.el) { K.el.addEventListener("ended", karaEnd); K.el.addEventListener("play", karaUI); K.el.addEventListener("pause", karaUI); }
   $("#kSub").textContent = (K.mode === "instrumental" ? "instrumental" : K.mode === "stems" ? "the song's stems with the voice taken out" : "the full mix (no instrumental yet: split the stems for a clean backing)")
-    + (K.lines.length ? ` · ${K.lines.length} lines` + (d.timing && d.timing !== "aligned" ? ` (${d.timing === "heard" ? "timed from the take check" : "placed by section"})` : "") : " · no timed lyrics yet") + (K.notes.length ? "" : " · no target notes yet") + (isNum(K.best) ? ` · your best ${Math.round(K.best)}` : "");
+    + (K.lines.length ? ` · ${K.lines.length} lines` + (d.timing && d.timing !== "aligned" ? ` (${timingWord(d.timing)})` : "") : " · no timed lyrics yet") + (K.notes.length ? "" : " · no target notes yet") + (isNum(K.best) ? ` · your best ${Math.round(K.best)}` : "");
   $("#kGuide").disabled = K.mode === "mix" || (K.mode === "instrumental" && !K.gv);
   if (!K.ready && x2Has("karaPrep")) $("#kLaneNote").insertAdjacentHTML("afterend", `<div class="k-prep"><span>${K.missing.length ? "Not ready: " + esc(K.missing.map(x => ({ instrumental: "no instrumental", guide: "no guide vocal", pitch: "no target notes" }[x] || x)).join(", ")) + "." : "Not prepared yet."} Prepare it once: separates the voice, times the lyrics and reads the singer's notes (a few minutes).</span><button class="btn tonal small" id="kPrep" ${labAct(null, x2Kind("karaPrep"))}><span class="ms">auto_awesome</span>Prepare karaoke</button>${labStrip(x2Kind("karaPrep"), m.id)}</div>`);
   $("#kLaneNote").textContent = K.notes.length ? "" : "No target notes for this song yet — your own pitch is still drawn.";
