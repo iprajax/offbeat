@@ -1,7 +1,7 @@
 """Release pack (lab/release.py): clean titles, leak scan, synced lyrics, cover art and a whole pack on a synthetic
 song. ffmpeg + Quick Look only, no model.
 Run: python3 -m unittest tests.test_lab_release -v"""
-import os, re, shutil, struct, subprocess, sys, tempfile, unittest, zipfile
+import http.client, os, re, shutil, struct, subprocess, sys, tempfile, threading, unittest, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -41,11 +41,13 @@ class Titles(unittest.TestCase):
                           ("Remake · Night Drive", "Night Drive"), ("Night Drive · take 3/4", "Night Drive"),
                           ("ACE test · Slow Rain", "Slow Rain"), ("Cover · Tum Hi Ho (ACE-Step 1.5)", "Tum Hi Ho"),
                           ("Saanjh (acoustic)", "Saanjh (acoustic)"), ("Dil - yue2", "Dil"), ("", "Untitled"),
-                          ("Chann Di Raat", "Chann Di Raat")):
+                          ("Night Drive (ACE Music v1 Flash) take 2", "Night Drive"), ("Night Drive - ACE Music", "Night Drive"),
+                          ("ace-music-v1-flash · Slow Rain", "Slow Rain"), ("Chann Di Raat", "Chann Di Raat"), ("Night\nDrive", "Night Drive")):
             self.assertEqual(R.clean_title(raw), want, raw)
 
     def test_ordinary_words_stay(self):
-        for raw in ("Take Me Home", "Ace of Hearts", "Stable Ground", "Space Race", "Mistakes"):
+        for raw in ("Take Me Home", "Ace of Hearts", "Stable Ground", "Space Race", "Mistakes", "Flash Gordon", "Flashback",
+                    "Song (Flash)", "Space Music", "Palace Music", "Ace Music Night", "Ace Musicians", "In a Flash"):
             self.assertEqual(R.clean_title(raw), raw)
 
     def test_a_derived_version_gets_its_parents_title(self):
@@ -65,6 +67,10 @@ class Leaks(unittest.TestCase):
         self.assertEqual(R.find_leaks("take my hand, ace of hearts, a stable ground", False), [])
         self.assertEqual(R.find_leaks("generated with YuE2-3B and ACE Step", False), ["acestep", "yue2"])
         self.assertEqual(R.find_leaks("stems by htdemucs", False), ["htdemucs"])
+        for text in ("ACE Music", "made with ACE Music v1 Flash", "ace_music", "ace-music-v1-flash-q8_0.gguf", "ace music v1", "acemusic.ai"):
+            self.assertEqual(R.find_leaks(text, False), ["acemusic"], text)
+        for text in ("space music", "an ace musician in a flash", "Ace music on the radio", "Palace Music", "flash flood", "ACE MUSIC NIGHT"):
+            self.assertEqual(R.find_leaks(text, False), [], text)
 
     def test_allowed_words_pass_but_model_names_never_do(self):
         self.assertEqual(R.find_leaks("Take Me Home", True, ["take"]), [])
@@ -164,7 +170,12 @@ class ScanFiles(unittest.TestCase):
         self.assertIn(b"USLT", head)
         self.assertNotIn(b"TXXX", head)
         tags = dict((k.lower(), v) for _, k, v in R.probe_tags(f))
-        self.assertEqual(tags.get("lyrics-xxx"), "line one\nline two ਚੰਨ")
+        # ffprobe 8 names a frame of no stated language lyrics-XXX, ffprobe 9 plain lyrics
+        self.assertEqual(tags.get("lyrics", tags.get("lyrics-xxx")), "line one\nline two ਚੰਨ")
+        i = head.index(b"USLT")
+        body = head[i + 10:i + 10 + struct.unpack(">I", head[i + 4:i + 8])[0]]
+        self.assertEqual(body[:4], b"\x01XXX")
+        self.assertEqual(body[8:].decode("utf-16"), "line one\nline two ਚੰਨ")
         self.assertEqual(tags.get("title"), "Night")
         self.assertIsNotNone(S.audiolab.loudness(f)["i"])                        # still decodes
 
@@ -298,6 +309,14 @@ class Meters(unittest.TestCase):
         self.assertGreater(m["clipped"], 1000)
         self.assertGreater(m["true_peak"], -1.0)
 
+    def test_a_file_rewritten_within_a_second_is_measured_again(self):
+        f = os.path.join(self.tmp, "x.wav")
+        for db, ns in ((0, 100), (-10, 900)):
+            ff("-f", "lavfi", "-i", "sine=f=220:d=3:r=48000", "-af", "volume=%ddB" % db, "-c:a", "pcm_s16le", f)
+            os.utime(f, ns=(10 ** 18 + ns, 10 ** 18 + ns))
+            m = R.song_meters(f)
+        self.assertEqual(m["lufs"], S.audiolab.loudness(f)["i"])
+
     def test_silence_at_both_ends_is_measured(self):
         f = os.path.join(self.tmp, "gaps.wav")
         ff("-f", "lavfi", "-i", "sine=f=220:d=3:r=48000", "-af", "adelay=2000:all=1,apad=pad_dur=5", "-c:a", "pcm_s16le", f)
@@ -380,6 +399,58 @@ class Pack(unittest.TestCase):
         r, code = S.lab_call("POST", "release", "metadata", {"song": self.sid, "title": "", "album": ""})
         self.assertEqual(r["meta"]["title"], "Night Drive")                          # back to the suggestion
         self.assertNotIn("album", S.read_json(os.path.join(self.d, "meta.json"))["release_meta"])
+
+    def test_a_silent_song_is_reported_not_a_crash(self):
+        sid = "20260101-000001-rel0"
+        d = os.path.join(self.tmp, sid)
+        os.makedirs(d)
+        ff("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "5", "-c:a", "pcm_s16le", os.path.join(d, "song.wav"))
+        S.write_json(os.path.join(d, "meta.json"), dict(self.meta, id=sid))
+        r, code = S.lab_call("GET", "release", "preview", {"song": sid})
+        self.assertEqual((code, r["ok"]), (200, False))
+        self.assertIn("silent", dict((c["id"], c["text"]) for c in r["checks"])["loudness-spotify"])
+        with self.assertRaisesRegex(RuntimeError, "silent"):
+            R.job_release_pack(S.Job("release-pack", {"song": sid}))
+
+    def test_a_star_or_rename_during_a_save_is_kept(self):
+        other = threading.Thread(target=lambda: [S.update_meta(self.sid, lambda m: m.update(n=m.get("n", 0) + 1)) for _ in range(300)])
+        other.start()
+        while other.is_alive():
+            R.post_metadata({"song": self.sid, "artist": "Some Artist"})
+        self.assertEqual(S.read_json(os.path.join(self.d, "meta.json"))["n"], 300)
+
+    def test_a_pack_that_is_not_in_this_song_is_not_offered(self):
+        S.update_meta(self.sid, {"release": {"zip": "exports/parent-release-pack.zip", "url": "/files/songs/parent/exports/parent-release-pack.zip"}})
+        self.assertIsNone(S.lab_call("GET", "release", "preview", {"song": self.sid})[0]["last_pack"])
+
+    def test_the_music_model_is_not_named_in_the_rights_text(self):
+        for name in ("ACE Music v1 Flash", "YuE2", "ACE-Step 1.5"):
+            text = R.scrub("%s output may be sold." % name)
+            self.assertEqual(R.find_leaks(text, True), [], text)
+
+    def test_source_must_be_a_file_of_the_song(self):
+        with self.assertRaises(ValueError):
+            self.run_pack(source="../../../etc/hosts")
+
+    @unittest.skipUnless(R.rasteriser(), "no SVG rasteriser on this machine")
+    def test_a_pack_with_an_indic_title_downloads(self):
+        srv = S.ThreadingHTTPServer(("127.0.0.1", 0), S.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            for title, name in (("चन्न दी रात", r"[a-z-]+-release-pack\.zip"), ("ਚੰਨ ਦੀ ਰਾਤ", r"chann-di-raat-release-pack\.zip"), ("Café: \"go/stop\"", r"Cafe-gostop-release-pack\.zip")):
+                S.lab_call("POST", "release", "metadata", {"song": self.sid, "title": title})
+                r = self.run_pack(platforms=["spotify"], formats=["wav24"])
+                self.assertRegex(r["zip"], "^exports/%s$" % name)
+                c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+                try:
+                    c.request("GET", r["url"])
+                    resp = c.getresponse()
+                    self.assertEqual((resp.status, len(resp.read())), (200, r["bytes"]))
+                finally:
+                    c.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_lrc_needs_a_take_check_then_syncs(self):
         r, code = S.lab_call("GET", "release", "lrc", {"song": self.sid})

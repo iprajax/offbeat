@@ -15,8 +15,10 @@ async function videoLoad() {
   const id = m.id; VID.id = id; VID.list = null; VID.err = null;
   if (!x2Has("videos")) return videoRender();
   videoRender();
-  try { const d = await x2Get("videos", { song: id }); VID.list = (Array.isArray(d) ? d : pickArr(d, "clips", "videos", "items", "files", "media")).filter(isObj); } catch (e) { VID.err = e.message; VID.list = []; }
-  if (S.cur && S.cur.id === id) videoRender();
+  let list = [], err = null;
+  try { const d = await x2Get("videos", { song: id }); list = (Array.isArray(d) ? d : pickArr(d, "clips", "videos", "items", "files", "media")).filter(isObj); } catch (e) { err = e.message; }
+  if (VID.id !== id) return;
+  Object.assign(VID, { list, err }); if (S.cur && S.cur.id === id) videoRender();
 }
 function videoShow() { const m = S.cur; if (m && VID.winKey && !VID.winKey.startsWith(m.id + "|")) { VID.win = null; VID.winKey = ""; } if (!m) { const c = $("#videoCard"); if (c) c.innerHTML = ""; return; } if (VID.id !== m.id) videoLoad(); else videoRender(); }
 function videoRender() {
@@ -36,10 +38,10 @@ function videoRender() {
       ${bad.length ? `<small class="muted" style="color:var(--warn)">${bad.map(c => esc(c.text || c.id)).join(" · ")}</small>` : v.ok ? `<small class="muted">Checked: resolution, codecs, length, fast start</small>` : ""}
       <div class="vid-acts"><a class="text-btn" href="${esc(v.download || withQ(url, "download=1"))}" download><span class="ms">download</span>MP4</a>${x2Has("clipDelete") ? `<button class="icon-btn small" data-del="${esc(v.name)}" aria-label="Delete this video" title="Delete this video"><span class="ms">delete</span></button>` : ""}</div></div></div>`; };
   card.innerHTML = `<div class="label-row"><b><span class="ms ic">movie</span>Lyric video &amp; Shorts</b><span class="hint">MP4 · cover art, waveform, synced lyrics</span></div>
-    <div class="vid-opts"><div class="stack">Lyric video<div class="seg small" id="vidAspect" role="radiogroup">${[["16:9", "16:9", "wide: YouTube"], ["9:16", "9:16", "tall: Reels, Shorts, TikTok"], ["1:1", "1:1", "square: feeds"]].map(([v, l, t]) => `<button data-v="${v}" class="${VID.aspect === v ? "on" : ""}" role="radio" aria-checked="${VID.aspect === v}" title="${t}">${l}</button>`).join("")}</div></div>
+    <div class="vid-opts"><div class="stack">Lyric video<div class="seg small" id="vidAspect" role="radiogroup" aria-label="Lyric video shape">${[["16:9", "16:9", "wide: YouTube"], ["9:16", "9:16", "tall: Reels, Shorts, TikTok"], ["1:1", "1:1", "square: feeds"]].map(([v, l, t]) => `<button data-v="${v}" class="${VID.aspect === v ? "on" : ""}" role="radio" aria-checked="${VID.aspect === v}" title="${t}">${l}</button>`).join("")}</div></div>
       ${looks.length ? `<label class="stack">Look<select id="vidLook">${looks.map(l => `<option value="${esc(l)}" ${l === (VID.look || "cover") ? "selected" : ""}>${esc(LOOK[l] || words(l))}</option>`).join("")}</select></label>` : ""}
       <button class="btn tonal small" id="vidGo" ${labAct(whyV, x2Kind("video"))}><span class="ms">movie</span>Make lyric video</button></div>
-    <div class="vid-opts"><div class="stack">Short (vertical, best part)<div class="seg small" id="vidLen" role="radiogroup">${[15, 30, 60].map(s => `<button data-v="${s}" class="${VID.len === s ? "on" : ""}" role="radio" aria-checked="${VID.len === s}">${s} s</button>`).join("")}</div></div>
+    <div class="vid-opts"><div class="stack">Short (vertical, best part)<div class="seg small" id="vidLen" role="radiogroup" aria-label="Short length">${[15, 30, 60].map(s => `<button data-v="${s}" class="${VID.len === s ? "on" : ""}" role="radio" aria-checked="${VID.len === s}">${s} s</button>`).join("")}</div></div>
       <button class="btn tonal small" id="shortGo" ${labAct(whyS, x2Kind("short"))}><span class="ms">smartphone</span>Make a Short</button></div>
     ${win && isNum(win.start) ? `<div class="vid-win"><span>Best ${VID.len} s: <a href="#" data-seek="${win.start}" class="mono">${fmt(win.start)}–${fmt(win.end)}</a>${isNum(win.score) ? ` · score ${Math.round(to100(win.score))}` : ""}</span>${asList(win.why).slice(0, 2).map(w => `<span>${esc(w)}</span>`).join("")}</div>` : ""}
     <div class="muted small"><span class="ms" style="font-size:14px;vertical-align:-3px">info</span> The first video times the lyrics to the voice (about 40 s extra).</div>
@@ -67,13 +69,15 @@ lab2CapsChanged = function () { _cc3(); share2Wire(); karaPrepWire(); };
 
 // ================================================================== karaoke
 const K = { open: false, id: null, lines: [], notes: [], el: null, src: "", mode: "", mic: null, an: null, buf: null, stream: null, raf: 0, trail: [], scores: [], hits: 0, tot: 0, li: -1, guide: false,
-  saved: false, best: null, latency: 0.12, lo: 48, hi: 76, err: "", micErr: "", flash: null };
+  saved: false, best: null, latency: 0.12, lo: 48, hi: 76, err: "", micErr: "", flash: null, run: 0, drawn: "", was: null, asking: false };
 const kt = () => (K.el ? K.el.currentTime : audio.currentTime) || 0;
 const kPlaying = () => (K.el ? !K.el.paused : !audio.paused);
 async function karaOpen() {
   const m = S.cur; if (!m || !m.has_audio) return toast("Pick a song with audio to sing along");
   if (K.open) return;
-  Object.assign(K, { open: true, id: m.id, lines: [], notes: [], trail: [], scores: [], hits: 0, tot: 0, li: -1, saved: false, err: "", flash: null, el: null, mode: "", src: "" });
+  const run = ++K.run;
+  Object.assign(K, { open: true, id: m.id, lines: [], notes: [], trail: [], scores: [], hits: 0, tot: 0, li: -1, saved: false, err: "", flash: null, el: null, gv: null, mode: "", src: "",
+    guide: false, serverScore: null, grade: "", rank: null, drawn: "", was: null });
   if (typeof atlasClose === "function") atlasClose();
   audio.pause();
   const box = $("#kara"); box.hidden = false; document.body.classList.add("kara-on");
@@ -84,18 +88,22 @@ async function karaOpen() {
     <div class="k-lyrics" id="kLyrics" aria-live="polite"></div>
     <div class="k-bar"><button class="k-play" id="kPlay" aria-label="Play or pause"><span class="ms fill">play_arrow</span></button>
       <button class="icon-btn" id="kRestart" aria-label="From the start" title="From the start"><span class="ms">replay</span></button>
-      <div class="k-prog" id="kProg"><i></i></div><span class="mono k-time" id="kTime">0:00</span>
+      <div class="k-prog" id="kProg" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" title="Click to move · ← → jump 5 s"><i></i></div><span class="mono k-time" id="kTime">0:00</span>
       <button class="tbtn" id="kGuide" aria-pressed="false" title="Hear the original singer quietly underneath"><span class="ms">record_voice_over</span>Guide vocal</button>
       <button class="tbtn" id="kMic" aria-pressed="false" title="Sing into the microphone to be scored"><span class="ms">mic</span><span>Microphone</span><span class="k-mlv"><i id="kMicLv"></i></span></button></div>`;
+  karaInert(true); $("#kPlay").focus();
   karaLayout();
-  await karaLoad(m);
-  if (!K.open) return;
+  await karaLoad(m, () => !K.open || K.run !== run);
+  if (!K.open || K.run !== run) return;
   karaLyrics(); karaFrame();
   karaMic(true);
 }
-async function karaLoad(m) {
+// the page behind the karaoke screen is out of reach while it is open
+function karaInert(on) { [...document.body.children].forEach(x => { if (x.id !== "kara" && x.id !== "toasts") x.inert = on; }); }
+async function karaLoad(m, gone) {
   let d = null;
   if (x2Has("karaoke")) { try { d = await x2Get("karaoke", { song: m.id }); } catch (e) { K.err = e.message; } }
+  if (gone()) return;
   d = isObj(d) ? d : {};
   const au = isObj(d.audio) ? d.audio : {}, inst = au.instrumental || d.instrumental;
   K.data = d; K.ready = d.ready !== false && !!Object.keys(d).length; K.missing = asList(d.missing);
@@ -108,14 +116,14 @@ async function karaLoad(m) {
   K.lines.forEach((l, i) => { if (!isNum(l.t1)) l.t1 = i + 1 < K.lines.length ? K.lines[i + 1].t0 : l.t0 + 4; });
   // target notes: the tool's, else the vocal module's notes
   K.notes = pickArr(d, "notes", "melody", "targets").filter(isObj).map(n => ({ t0: n.t0 ?? n.start, t1: n.t1 ?? n.end, midi: n.midi ?? n.pitch })).filter(n => isNum(n.t0) && isNum(n.midi));
-  if (!K.notes.length && labHas("vocal", "get", "notes")) { try { const v = await labGet("vocal", "notes", { song: m.id }); K.notes = (v.notes || []).filter(n => isNum(n.midi) && n.cents !== null).map(n => ({ t0: n.t0, t1: n.t1, midi: n.midi })); } catch { } }
+  if (!K.notes.length && labHas("vocal", "get", "notes")) { try { const v = await labGet("vocal", "notes", { song: m.id }); if (gone()) return; K.notes = (v.notes || []).filter(n => isNum(n.midi) && n.cents !== null).map(n => ({ t0: n.t0, t1: n.t1, midi: n.midi })); } catch { } }
   if (isObj(d.range) && isNum(d.range.low) && isNum(d.range.high)) { K.lo = Math.floor(d.range.low - 3); K.hi = Math.ceil(d.range.high + 3); if (K.hi - K.lo < 12) { const c = (K.hi + K.lo) / 2; K.lo = Math.floor(c - 6); K.hi = Math.ceil(c + 6); } }
   else if (K.notes.length) { const ms = K.notes.map(n => n.midi).sort((a, b) => a - b); K.lo = Math.floor(ms[Math.floor(ms.length * 0.03)] - 3); K.hi = Math.ceil(ms[Math.ceil(ms.length * 0.97) - 1] + 3); if (K.hi - K.lo < 12) { const c = (K.hi + K.lo) / 2; K.lo = Math.floor(c - 6); K.hi = Math.ceil(c + 6); } }
   // playback: the tool's instrumental, else the stems with the vocal muted, else the full mix
-  if (!S.stems.length && m.has_stems) { try { S.stems = (await api(`/api/songs/${m.id}/stems`)).stems || []; } catch { } }
+  if (!S.stems.length && m.has_stems) { let st = []; try { st = (await api(`/api/songs/${m.id}/stems`)).stems || []; } catch { } if (gone()) return; if (S.cur && S.cur.id === m.id) S.stems = st; }
   if (inst) { K.el = new Audio(inst); K.el.preload = "auto"; K.mode = "instrumental"; K.src = inst;
     if (au.guide) { K.gv = new Audio(au.guide); K.gv.volume = 0.3; } }
-  else if (S.stems.some(s => s.name === "vocals")) { K.mode = "stems"; setMonitor(true, true); chan("vocals").mute = true; applyGains(); }
+  else if (S.stems.some(s => s.name === "vocals")) { const v = chan("vocals"); K.mode = "stems"; K.was = { on: S.mix.on, mute: v.mute, db: v.db }; setMonitor(true, true); v.mute = true; applyGains(); }
   else K.mode = "mix";
   if (K.el) { K.el.addEventListener("ended", karaEnd); K.el.addEventListener("play", karaUI); K.el.addEventListener("pause", karaUI); }
   $("#kSub").textContent = (K.mode === "instrumental" ? "instrumental" : K.mode === "stems" ? "the song's stems with the voice taken out" : "the full mix (no instrumental yet: split the stems for a clean backing)")
@@ -124,7 +132,7 @@ async function karaLoad(m) {
   if (!K.ready && x2Has("karaPrep")) $("#kLaneNote").insertAdjacentHTML("afterend", `<div class="k-prep"><span>${K.missing.length ? "Not ready: " + esc(K.missing.map(x => ({ instrumental: "no instrumental", guide: "no guide vocal", pitch: "no target notes" }[x] || x)).join(", ")) + "." : "Not prepared yet."} Prepare it once: separates the voice, times the lyrics and reads the singer's notes (a few minutes).</span><button class="btn tonal small" id="kPrep" ${labAct(null, x2Kind("karaPrep"))}><span class="ms">auto_awesome</span>Prepare karaoke</button>${labStrip(x2Kind("karaPrep"), m.id)}</div>`);
   $("#kLaneNote").textContent = K.notes.length ? "" : "No target notes for this song yet — your own pitch is still drawn.";
 }
-function karaLayout() { const c = $("#kCanvas"); if (c) prepCanvas(c); }
+function karaLayout() { K.drawn = ""; const c = $("#kCanvas"); if (c) prepCanvas(c); }
 // ---- lyrics
 function karaLyrics() {
   const box = $("#kLyrics"); if (!box) return;
@@ -163,9 +171,12 @@ async function karaMic(on) {
   const btn = $("#kMic");
   if (!on) { if (K.stream) K.stream.getTracks().forEach(t => t.stop()); K.stream = null; K.an = null; if (btn) btn.setAttribute("aria-pressed", "false"); return; }
   if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { K.micErr = "This browser has no microphone access."; return karaMicNote(); }
+  if (K.asking) return;
+  K.asking = true;
   try { K.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true } }); }
   catch (e) { K.micErr = "Microphone not available (" + (e.name || e.message) + "): you can still sing along, without a score."; return karaMicNote(); }
-  if (!K.open) { K.stream.getTracks().forEach(t => t.stop()); return; }
+  finally { K.asking = false; }
+  if (!K.open) { K.stream.getTracks().forEach(t => t.stop()); K.stream = null; return; }
   const ctx = ensureCtx(), src = ctx.createMediaStreamSource(K.stream);
   K.an = ctx.createAnalyser(); K.an.fftSize = 2048; src.connect(K.an); K.buf = new Float32Array(K.an.fftSize); K.micErr = "";
   if (btn) btn.setAttribute("aria-pressed", "true"); karaMicNote();
@@ -190,7 +201,9 @@ const noteAtK = t => K.notes.find(n => t >= n.t0 && t <= n.t1);
 function karaFrame() {
   if (!K.open) return;
   K.raf = requestAnimationFrame(karaFrame);
-  const t = kt(), dur = (K.el && K.el.duration) || curDur() || 1;
+  const t = kt(), dur = (K.el && K.el.duration) || curDur() || 1, now = t + "/" + dur;
+  if (!kPlaying() && !K.flash && K.drawn === now) return;      // paused: the picture stands still
+  K.drawn = now;
   if (kPlaying() && K.an) {
     K.an.getFloatTimeDomainData(K.buf);
     const p = yinPitch(K.buf, ensureCtx().sampleRate), lv = $("#kMicLv"); if (lv) lv.style.width = Math.round(clamp((20 * Math.log10(p.rms + 1e-9) + 55) / 50, 0, 1) * 100) + "%";
@@ -204,8 +217,10 @@ function karaFrame() {
   if (K.gv && K.el) { if (K.guide && kPlaying()) { if (K.gv.paused) { K.gv.currentTime = K.el.currentTime; K.gv.play().catch(() => { }); } else if (Math.abs(K.gv.currentTime - K.el.currentTime) > 0.08) K.gv.currentTime = K.el.currentTime; } else if (!K.gv.paused) K.gv.pause(); }
   karaLyricTick(t); karaDraw(t);
   const pr = $("#kProg i"); if (pr) pr.style.width = (t / dur * 100).toFixed(2) + "%";
-  const tm = $("#kTime"); if (tm) tm.textContent = `${fmt(t)} / ${fmt(dur)}`;
+  const tm = $("#kTime"), tx = `${fmt(t)} / ${fmt(dur)}`;
+  if (tm && tm.textContent !== tx) { tm.textContent = tx; const s = $("#kProg"); s.setAttribute("aria-valuemax", Math.round(dur)); s.setAttribute("aria-valuenow", Math.round(t)); s.setAttribute("aria-valuetext", fmt(t)); }
 }
+function karaSeek(t) { t = clamp(t, 0, (K.el && K.el.duration) || curDur()); if (K.el) K.el.currentTime = t; else seek(t); K.trail = []; }
 function karaDraw(t) {
   const c = $("#kCanvas"); if (!c) return;
   const p = prepCanvas(c); if (!p) return;
@@ -239,10 +254,10 @@ async function karaEnd() {
   if (K.li >= 0 && K.lineTot > 4) karaLineScore(K.li);
   karaUI();
   const s = K.scores.filter(isNum); if (!s.length || K.saved) return;
-  const total = Math.round(s.reduce((a, b) => a + b, 0) / s.length);
+  const total = Math.round(s.reduce((a, b) => a + b, 0) / s.length), run = K.run;
   K.saved = true;
   let best = null;
-  if (x2Has("karaSave")) { try { const r = await x2Post("karaSave", { song: K.id, lines: K.scores.map((v, i) => (isNum(v) ? { i: isNum((K.lines[i] || {}).i) ? K.lines[i].i : i, accuracy: v, frames: (K.frames || [])[i] } : null)).filter(Boolean), mode: K.mode, octave: "free", device: "browser", duration: Math.round(kt()) }); const ss = isObj(r.session) ? r.session : {}; if (isNum(ss.score)) K.serverScore = ss.score; K.grade = ss.grade || ""; best = isObj(r.best) ? r.best.score : pickNum(r, "best", "best_score"); K.rank = r.rank; } catch (e) { toast("Could not save the score: " + e.message, null, null, { icon: "error" }); } }
+  if (x2Has("karaSave")) { try { const r = await x2Post("karaSave", { song: K.id, lines: K.scores.map((v, i) => (isNum(v) ? { i: isNum((K.lines[i] || {}).i) ? K.lines[i].i : i, accuracy: v, frames: (K.frames || [])[i] } : null)).filter(Boolean), mode: K.mode, octave: "free", device: "browser", duration: Math.round(kt()) }); if (!K.open || K.run !== run) return; const ss = isObj(r.session) ? r.session : {}; if (isNum(ss.score)) K.serverScore = ss.score; K.grade = ss.grade || ""; best = isObj(r.best) ? r.best.score : pickNum(r, "best", "best_score"); K.rank = r.rank; } catch (e) { toast("Could not save the score: " + e.message, null, null, { icon: "error" }); } }
   const box = $("#kLyrics"); if (box) box.insertAdjacentHTML("beforeend", `<div class="k-end"><b>${isNum(K.serverScore) ? Math.round(K.serverScore) : total}</b>${K.grade ? `<em class="k-grade">${esc(K.grade)}</em>` : ""}<span>${total >= 85 ? "Superstar." : total >= 70 ? "Great singing." : total >= 50 ? "Nice — again?" : "Warm-up done. Again?"}</span>${isNum(best) ? `<small>Your best on this song: ${Math.round(best)}${isNum(K.rank) ? " · this run ranks #" + K.rank : ""}</small>` : ""}<small>${s.length} lines scored${x2Has("karaSave") ? " · saved" : ""}</small><button class="btn filled small" id="kAgain"><span class="ms">replay</span>Sing it again</button></div>`);
 }
 function karaClose() {
@@ -250,24 +265,25 @@ function karaClose() {
   if (!K.saved && K.scores.some(isNum)) karaEnd();
   K.open = false; cancelAnimationFrame(K.raf); karaMic(false);
   if (K.el) { K.el.pause(); K.el.removeAttribute("src"); K.el = null; } if (K.gv) { K.gv.pause(); K.gv = null; }
-  if (K.mode === "stems") { chan("vocals").mute = false; applyGains(); setMonitor(false); }
-  audio.pause();
+  if (K.was) { Object.assign(chan("vocals"), { mute: K.was.mute, db: K.was.db }); applyGains(); if (!K.was.on) setMonitor(false); K.was = null; }
+  audio.pause(); karaInert(false); $("#karaBtn").focus();
   $("#kara").hidden = true; $("#kara").innerHTML = ""; document.body.classList.remove("kara-on");
 }
 $("#kara").addEventListener("click", e => {
   const t = e.target;
   if (t.closest("#kClose")) return karaClose();
   if (t.closest("#kPlay")) return karaToggle();
-  if (t.closest("#kRestart") || t.closest("#kAgain")) { K.scores = []; K.saved = false; K.hits = K.tot = 0; K.notes.forEach(n => { n.hit = n.seen = 0; }); K.trail = []; $$("#kLyrics .k-ls").forEach(b => { b.textContent = ""; b.className = "k-ls"; }); const end = $("#kLyrics .k-end"); if (end) end.remove(); karaTotal(); if (K.el) K.el.currentTime = 0; else seek(0); K.li = -2; if (!kPlaying()) karaToggle(); return; }
-  if (t.closest("#kGuide")) { K.guide = !K.guide; t.closest("#kGuide").setAttribute("aria-pressed", K.guide); if (K.mode === "stems") { const v = chan("vocals"); v.mute = !K.guide; v.db = K.guide ? -12 : 0; applyGains(); } return; }
+  if (t.closest("#kRestart") || t.closest("#kAgain")) { K.scores = []; K.saved = false; K.serverScore = K.rank = null; K.grade = ""; K.hits = K.tot = 0; K.notes.forEach(n => { n.hit = n.seen = 0; }); K.trail = []; $$("#kLyrics .k-ls").forEach(b => { b.textContent = ""; b.className = "k-ls"; }); const end = $("#kLyrics .k-end"); if (end) end.remove(); karaTotal(); if (K.el) K.el.currentTime = 0; else seek(0); K.li = -2; if (!kPlaying()) karaToggle(); return; }
+  if (t.closest("#kGuide")) { K.guide = !K.guide; t.closest("#kGuide").setAttribute("aria-pressed", K.guide); if (K.mode === "stems") { const v = chan("vocals"); v.mute = !K.guide; v.db = K.guide ? -12 : K.was.db; applyGains(); } return; }
   if (t.closest("#kMic")) return karaMic(!K.stream);
   if (t.closest("#kPrep")) return x2Run("karaPrep", { song: K.id }, "Karaoke · " + ((songById(K.id) || {}).title || ""));
-  const pr = t.closest("#kProg"); if (pr) { const r = pr.getBoundingClientRect(), f = (e.clientX - r.left) / r.width, d = (K.el && K.el.duration) || curDur(); if (K.el) K.el.currentTime = f * d; else seek(f * d); K.trail = []; return; }
+  const pr = t.closest("#kProg"); if (pr) { const r = pr.getBoundingClientRect(), f = (e.clientX - r.left) / r.width; return karaSeek(f * ((K.el && K.el.duration) || curDur())); }
 });
 document.addEventListener("keydown", e => {
   if (!K.open) return;
   if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); karaClose(); }
-  else if (e.key === " " && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); e.stopImmediatePropagation(); karaToggle(); }
+  else if (e.key === " " && (byMouse || !document.activeElement.closest("button"))) { e.preventDefault(); e.stopImmediatePropagation(); karaToggle(); }
+  else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); e.stopImmediatePropagation(); karaSeek(kt() + (e.key === "ArrowRight" ? 5 : -5)); }
 }, true);
 audio.addEventListener("ended", () => { if (K.open && !K.el) karaEnd(); });
 audio.addEventListener("play", () => { if (K.open) karaUI(); }); audio.addEventListener("pause", () => { if (K.open) karaUI(); });

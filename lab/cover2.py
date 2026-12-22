@@ -48,7 +48,7 @@ def resolve_source(p):
     if not src:
         raise ValueError("choose a reference recording (an upload or a library song)")
     up = os.path.join(S.UPLOADS, os.path.basename(src))
-    if os.path.exists(up):
+    if os.path.isfile(up):
         return up, os.path.basename(src), None
     d = S.song_dir(src)
     if os.path.exists(os.path.join(d, "song.wav")):
@@ -64,16 +64,18 @@ def job_mulacover(job):
     if not lyrics:
         raise RuntimeError("write the lyrics first (with [Verse] / [Chorus] section tags)")
     src, upload, parent = resolve_source(p)
-    sid = S.new_id()
-    work = os.path.join(S.SONGS, ".work-" + sid)
-    os.makedirs(work, exist_ok=True)
+    sid, work = job.new_song()
     log_path = os.path.join(work, "run.log")
     ref = S.audiolab.to_wav(src, os.path.join(work, "reference.wav"), sr=48000)
     ref_dur = S.audiolab.duration(ref)
-    start, end = float(p.get("source_start") or 0), float(p.get("source_end") or 0)
-    if end > start:
+    start = max(0.0, float(p.get("source_start") or 0))
+    end = min(ref_dur, float(p.get("source_end") or 0) or ref_dur)
+    if not end - start >= 1:
+        raise ValueError("choose at least one second of the reference (it is %.0f s long)" % ref_dur)
+    if start > 0 or end < ref_dur:
         cut = os.path.join(work, "cut.wav")
-        S.audiolab.trim(ref, cut, start, end)
+        if not S.audiolab.trim(ref, cut, start, end):
+            raise RuntimeError("could not cut the reference")
         ref, ref_dur = cut, end - start
     dur = float(p.get("duration") or 0) or min(300.0, ref_dur)
     seed = S.pick_seed(p) % (2 ** 31)
@@ -107,15 +109,8 @@ def job_mulacover(job):
             "job": job.id, "seconds_taken": round(t, 1), "language": p.get("language") or pm.get("language") or "",
             "note": "cover from a reference recording (second cover engine; non-commercial output)",
             "source_upload": upload, "project": p.get("project") or pm.get("project"),
-            "rights_flags": sorted(flags), "duration": round(S.audiolab.duration(out), 1)}
-    if os.path.exists(log_path):                       # finish_song drops *.log; keep the run log with the song
-        os.rename(log_path, os.path.join(work, "run.log.txt"))
+            "rights_flags": sorted(flags)}
     S.finish_song(job, sid, work, meta)
-    d = S.song_dir(sid)
-    meta = S.read_json(os.path.join(d, "meta.json"))
-    meta["duration"] = round(S.audiolab.duration(os.path.join(d, "song.wav")), 1)
-    meta["rights"] = S.rights.commercial(meta)
-    S.write_json(os.path.join(d, "meta.json"), meta)
     job.result = {"song": sid, "non_commercial": True}
 
 

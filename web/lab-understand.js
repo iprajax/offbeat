@@ -10,11 +10,11 @@ const bar = (v, cls = "") => `<span class="hbar ${cls}"><i style="width:${Math.m
 
 async function understandShow(force) {
   const box = $("#emoUnderstand"), m = S.cur; if (!m) return;
-  if (!m.has_audio) { box.innerHTML = labEmpty("music_note", "No audio yet", "Render this score first — the listening notes and the genre match are made from the recording."); return; }
+  if (!m.has_audio) { box._built = false; box.innerHTML = labEmpty("music_note", "No audio yet", "Render this score first — the listening notes and the genre match are made from the recording."); return; }
   if (!box._built) { box._built = true; box.innerHTML = `<div class="und-grid"><section class="lab-card" id="listenCard"></section><section class="lab-card" id="genreCard"></section></div><div id="undAbout"></div>`; }
   $("#undAbout").innerHTML = labAbout("listen", "genre");
   if (UND.id !== m.id || force) {
-    Object.assign(UND, { id: m.id, notes: null, nErr: null, cls: null, cErr: null, match: null, mErr: null, target: "", asking: "" });
+    Object.assign(UND, { id: m.id, notes: null, nErr: null, cls: null, cErr: null, match: null, mErr: null, target: "", asking: "", nLoading: false, cLoading: false, mLoading: false });
     renderListen(); renderGenreMatch();
     listenLoad(); genreMatchLoad();
   } else { renderListen(); renderGenreMatch(); }
@@ -25,9 +25,10 @@ async function listenLoad() {
   const sid = UND.id;
   if (labWhy("listen", { get: "notes", model: false })) return renderListen();
   UND.nLoading = true; renderListen();
-  try { UND.notes = await labGet("listen", "notes", { song: sid }); UND.nErr = null; } catch (e) { UND.nErr = e.message; }
+  let n = null, err = null;
+  try { n = await labGet("listen", "notes", { song: sid }); } catch (e) { err = e.message; }
   if (UND.id !== sid) return;
-  UND.nLoading = false; renderListen(); labTick();
+  Object.assign(UND, { notes: n || UND.notes, nErr: err, nLoading: false }); renderListen(); labTick();
 }
 const listenHas = () => { const n = UND.notes; return !!(n && (n.summary || (isObj(n.genre) ? n.genre.primary : n.genre) || (n.instruments || []).length)); };
 const listenQA = () => ((UND.notes || {}).qa || []).map(x => (isObj(x) ? { q: x.q ?? x.question ?? "", a: x.a ?? x.answer ?? "", checks: (x.checks || []).filter(isObj) } : Array.isArray(x) ? { q: x[0], a: x[1], checks: [] } : null)).filter(x => x && (x.q || x.a));
@@ -104,11 +105,10 @@ $("#emoUnderstand").addEventListener("input", e => { if (e.target.id === "askQ")
 $("#emoUnderstand").addEventListener("change", e => { if (e.target.id === "gmTarget") { UND.target = e.target.value; genreMatchRun(); } });
 LAB.done.listen = LAB.done.ask = async (j, r) => {
   const here = S.cur && j.song === S.cur.id;
-  if (here) { try { S.cur = Object.assign(S.cur, await api("/api/songs/" + j.song)); } catch { } if (UND.id === j.song) await listenLoad(); if (j.kind === "listen") genreMatchLoad(); }
+  if (here) { const cur = S.cur; try { Object.assign(cur, await api("/api/songs/" + j.song)); } catch { } if (UND.id === j.song) await listenLoad(); if (j.kind === "listen") genreMatchLoad(); }
   const open = async () => { atlasClose(); if (!S.cur || S.cur.id !== j.song) await selectSong(j.song); emoSetView("emotion"); emoSetSub("understand"); };
   toast(j.kind === "ask" ? "Answer ready" + (r.answer ? ": " + String(r.answer).slice(0, 90) + (String(r.answer).length > 90 ? "…" : "") : "") : "Listening notes ready", here && EMO.view === "emotion" && EMO.sub === "understand" ? null : "Open", open, { icon: "hearing", ms: 9000 });
 };
-function understandTick() { }
 
 // ------------------------------------------------------------------ genre match
 async function genreLists() {
@@ -120,9 +120,10 @@ async function genreMatchLoad() {
   if (labWhy("genre", { get: "classify", model: false }) || !m || !m.has_analysis) return renderGenreMatch();
   UND.cLoading = true; renderGenreMatch();
   await genreLists();
-  try { const c = await labGet("genre", "classify", { song: sid }); UND.cls = c.top || []; UND.conf = c.confidence || null; UND.cErr = null; } catch (e) { UND.cErr = e.message; UND.cls = null; }
+  let c = null, err = null;
+  try { c = await labGet("genre", "classify", { song: sid }); } catch (e) { err = e.message; }
   if (UND.id !== sid) return;
-  UND.cLoading = false;
+  Object.assign(UND, { cls: c && (c.top || []), conf: c && c.confidence, cErr: err, cLoading: false });
   if (!UND.target && UND.cls && UND.cls[0]) UND.target = "genre:" + UND.cls[0].slug;
   if (!UND.target && (UND.genres || [])[0]) UND.target = "genre:" + UND.genres[0].slug;
   renderGenreMatch(); if (UND.target) genreMatchRun();
@@ -131,9 +132,10 @@ async function genreMatchRun() {
   const sid = UND.id, tg = UND.target; if (!tg) return;
   const [kind, slug] = [tg.slice(0, tg.indexOf(":")), tg.slice(tg.indexOf(":") + 1)];
   UND.mLoading = true; renderGenreMatch();
-  try { UND.match = await labGet("genre", "match", { song: sid, [kind]: slug }); UND.mErr = null; } catch (e) { UND.mErr = e.message; UND.match = null; }
+  let r = null, err = null;
+  try { r = await labGet("genre", "match", { song: sid, [kind]: slug }); } catch (e) { err = e.message; }
   if (UND.id !== sid || UND.target !== tg) return;
-  UND.mLoading = false; renderGenreMatch();
+  Object.assign(UND, { match: r, mErr: err, mLoading: false }); renderGenreMatch();
 }
 const PART_WORDS = { tempo: "Tempo", swing: "Swing", groove: "Groove pattern", harmony: "Harmony", tone: "Tone balance", balance: "Instrument balance", loudness: "Loudness", emotion: "Emotion", form: "Form" };
 function renderGenreMatch() {
@@ -202,9 +204,10 @@ async function arcFitLoad() {
   const sid = ARCV.id, tg = ARCV.target, m = S.cur;
   if (!tg && !(m && m.arc)) { ARCV.fit = null; ARCV.err = "Pick a target arc to compare with."; return renderArcFit(); }
   ARCV.loading = true; renderArcFit();
-  try { ARCV.fit = await labGet("arc", "fit", tg ? { song: sid, arc: arcTargetValue(tg, true) } : { song: sid }); ARCV.err = null; } catch (e) { ARCV.fit = null; ARCV.err = e.message; }
+  let f = null, err = null;
+  try { f = await labGet("arc", "fit", tg ? { song: sid, arc: arcTargetValue(tg, true) } : { song: sid }); } catch (e) { err = e.message; }
   if (ARCV.id !== sid || ARCV.target !== tg) return;
-  ARCV.loading = false; renderArcFit(); renderArcSide(); labTick();
+  Object.assign(ARCV, { fit: f, err, loading: false }); renderArcFit(); renderArcSide(); labTick();
 }
 const AF = { l: 34, r: 8, t: 20, b: 20, h: 230 };
 function renderArcFit() {
@@ -264,7 +267,8 @@ $("#emoArc").addEventListener("click", async e => {
   if (t.closest("#arcAnalyze")) return emoAnalyze();
   if (t.closest("#afStems")) return splitStems();
   if (t.closest("#afSave")) {
-    try { await labPost("arc", "set", { song: m.id, arc: arcTargetValue(ARCV.target) }); S.cur.arc = arcTargetValue(ARCV.target) || ARCV.target; ARCV.target = ""; renderArcSide(); arcFitLoad(); toast("Saved as this song's target arc", null, null, { icon: "bookmark" }); }
+    const arc = arcTargetValue(ARCV.target);
+    try { await labPost("arc", "set", { song: m.id, arc }); if (S.cur && S.cur.id === m.id) { S.cur.arc = arc; ARCV.target = ""; renderArcSide(); arcFitLoad(); } toast("Saved as this song's target arc", null, null, { icon: "bookmark" }); }
     catch (err) { toast("Could not save the target: " + err.message, null, null, { icon: "error" }); }
     return;
   }

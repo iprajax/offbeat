@@ -15,7 +15,7 @@ Scoring compares nine parts, each 0..1 (shown 0-100):
   form      section order and song length in bars
 classify adds what the audio tagger heard (dna.hears) and ranks every genre.
 """
-import json, math, os, re, time
+import json, math, os, re, time, zlib
 
 S = None
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -383,7 +383,7 @@ def features(a):
         f.update({"ext": None, "changes": None, "roman": {}, "loops": []})
     m = a.get("meters") or {}
     b = m.get("bands")
-    f["bands"] = [round(x - b[3], 1) for x in b] if isinstance(b, list) and len(b) == 7 else None
+    f["bands"] = [round(x - b[3], 1) for x in b] if isinstance(b, list) and len(b) == 7 and None not in b else None
     f["lufs"], f["lra"] = m.get("lufs"), m.get("lra")
     st = a.get("stem_levels") or {}
     v = st.get("vocals")
@@ -544,7 +544,7 @@ def score_loudness(f, t):
 
 
 def score_emotion(f, t):
-    if f.get("valence") is None:
+    if f.get("valence") is None or t.get("valence") is None:
         return None, "no emotion path", {}
     d = math.hypot(f["valence"] - t["valence"], f["arousal"] - t["arousal"])
     s = _clip(1 - d / 0.6)
@@ -847,8 +847,9 @@ def get_classify(params):
         names = [lg["primary"]] + list(lg.get("sub") or [])
         hit = None
         for nmx in names:
-            hit = find_genre(nmx) or next((g for g in all_genres() if slugify(nmx) in slugify(g["name"]) or
-                                           slugify(g["name"]) in slugify(nmx)), None)
+            want = "-%s-" % slugify(nmx)                    # whole words: "Rap" is not "Trap"
+            hit = find_genre(nmx) or next((g for g in all_genres() if want != "--" and (
+                want in "-%s-" % slugify(g["name"]) or "-%s-" % slugify(g["name"]) in want)), None)
             if hit:
                 break
         entry = {"slug": hit["slug"] if hit else None, "name": hit["name"] if hit else lg["primary"], "score": None,
@@ -899,6 +900,9 @@ def build_profile(name, songs, genre=None):
     for f in F:
         for lp in f.get("loops") or []:
             loops[lp["roman"]] = loops.get(lp["roman"], 0) + lp["count"]
+    lras = [f["lra"] for f in F if f["lra"] is not None]
+    if not lras:
+        raise ValueError("no loudness measured in: %s (silent songs, or an old analysis: analyse them again)" % ", ".join(songs))
     bands = [f["bands"] for f in F if f["bands"]]
     paths = [f["path"] for f in F if f["path"]]
     tags = {}
@@ -913,7 +917,10 @@ def build_profile(name, songs, genre=None):
     for f in F:
         if f["key"]:
             keys[f["key"]] = keys.get(f["key"], 0) + 1
-    p = {"slug": slugify(name), "name": name, "created": time.time(), "genre": g["slug"] if g else None,
+    slug = slugify(name)
+    if re.search(r"[^\W\d_a-zA-Z]", name):             # a name in another script leaves little or nothing in the slug
+        slug = ("%s-%08x" % (slug[:39], zlib.crc32(name.encode("utf-8")))).strip("-")
+    p = {"slug": slug, "name": name, "created": time.time(), "genre": g["slug"] if g else None,
          "songs": songs, "titles": {sid: (_song_meta(sid).get("title") or f["title"]) for sid, f in feats},
          "tempo": {"range": [math.floor(min(bpms)) - 2, math.ceil(max(bpms)) + 2, round(_mean(bpms))] if bpms else
                    (g["tempo"] if g else [80, 120, 100]), "mean": _r(_mean(bpms), 1), "sd": _r(_sd(bpms), 1)},
@@ -933,8 +940,7 @@ def build_profile(name, songs, genre=None):
                           "bass_vs_vocal": _r(_mean([f["bass_vs_vocal"] for f in F]) or 0.0, 1)},
          "loudness": {"lufs": _r(_mean([f["lufs"] for f in F]), 1),
                       "lra": _r(_mean([f["lra"] for f in F]), 1),
-                      "lra_range": [_r(min(f["lra"] for f in F if f["lra"] is not None) - 1, 1),
-                                    _r(max(f["lra"] for f in F if f["lra"] is not None) + 1, 1)]},
+                      "lra_range": [_r(min(lras) - 1, 1), _r(max(lras) + 1, 1)]},
          "emotion": {"valence": _r(_mean([f["valence"] for f in F]), 2), "arousal": _r(_mean([f["arousal"] for f in F]), 2),
                      "valence_sd": _r(_sd([f["valence"] for f in F]), 2), "arousal_sd": _r(_sd([f["arousal"] for f in F]), 2),
                      "path": [[paths[0][i][0], round(_mean([pp[i][1] for pp in paths]), 3),

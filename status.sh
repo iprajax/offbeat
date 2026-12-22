@@ -2,7 +2,7 @@
 # Studio state, running/queued jobs, engine memory.
 cd "$(dirname "$0")"
 PORT="${STUDIO_PORT:-7870}"
-if [[ -f .studio.pid ]] && kill -0 "$(cat .studio.pid)" 2>/dev/null; then
+if [[ -f .studio.pid ]] && ps -p "$(cat .studio.pid)" -o command= 2>/dev/null | grep -q "songstudio.py"; then
   echo "Studio: running (pid $(cat .studio.pid)) → http://127.0.0.1:$PORT"
   curl -s --max-time 2 "http://127.0.0.1:$PORT/api/status" | python3 -c '
 import sys, json

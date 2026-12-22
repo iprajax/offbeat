@@ -2,12 +2,14 @@
 
 All JSON. Jobs run one at a time in a queue (one engine process per job). Poll `GET /api/status` (all jobs) or
 `GET /api/jobs/<id>`. A job object: `{id, kind, status: queued|running|done|failed|cancelled, stage, stages[],
-stage_index, progress 0..1, detail, eta (s), error, result, title, group, take, elapsed}`.
+stage_index, progress 0..1, detail, eta (s), error, result, title, group, take, elapsed}`. Waiting jobs are saved and
+continue after a restart. The server only answers requests addressed to this computer from its own pages (`Host` and
+`Origin` are checked); JSON bodies are limited in size and a bad request gets a 400 with `{error}`.
 
 ## Read
 | Route | Returns |
 |---|---|
-| `GET /api/capabilities` | `{cli, models[], vaes[], tools{sheetsage2, asr, separator, stems, aligner, vad, tagger, midi, ace, abc2midi, ffmpeg}, agent, fps, rates, loras[{name,mb}], presets[{key,label,target,desc}], exports[{key,label}], licenses{}, platforms[], licenses_verified}` |
+| `GET /api/capabilities` | `{cli, engine_version, models[], vaes[], flash_models[], flash_text_limit, languages{flash|ace: {name: code}}, tools{sheetsage2, asr, separator, stems, aligner, vad, tagger, midi, ace, flash, abc2midi, ffmpeg}, agent, fps, rates, loras[{name,mb}], presets[{key,label,target,desc}], exports[{key,label}], licenses{}, platforms[], licenses_verified}` |
 | `GET /api/status` | `{ok, jobs[], queue}` |
 | `GET /api/songs` | `{songs:[meta]}` newest first |
 | `GET /api/songs/<id>` | meta + `abc` (score text or null) |
@@ -24,9 +26,9 @@ stage_index, progress 0..1, detail, eta (s), error, result, title, group, take, 
 | `GET /files/uploads/<file>` | uploaded audio |
 
 ## Song meta fields (selection)
-`id, kind (create|plan|render|switch|cover|replace|extend|autofix|ace-repaint|ace-extend|...), engine (yue2|ace_step),
+`id, kind (create|plan|render|switch|cover|replace|extend|autofix|ace-repaint|ace-extend|...), engine (yue2|ace_music|ace_step),
 title, style, lyrics, cot, seed, steps, guidance, model, vae, parent, note, group, take, takes, duration, frames,
-sections[{t,name}], has_score, has_audio, favorite, created, truncated, length_guard, qc{score,verdict,lyric_match,loops,fix},
+sections[{t,name}], lead, lead_drift[per second, around second] (how far the audio runs ahead of the written score, measured by the take check), has_score, has_audio, favorite, created, truncated, length_guard, qc{score,verdict,lyric_match,loops,fix},
 meters{lufs,true_peak,lra,plr}, masters[{file,preview,preset,label,target,moves,monobass,source,created}],
 master_meters, stems[{name,file,rms}], has_stems, midis[], remix{gains,file}, rights{light,reasons}, rights_flags[],
 project, notes, rating, tags, edits[{t,what}], region[t0,t1], reference, language, bpm, key`
@@ -36,12 +38,13 @@ project, notes, rating, tags, edits[{t,what}], region[t0,t1], reference, languag
 |---|---|---|
 | `POST /api/generate` | `{kind, ...params}` | job object (see kinds below) |
 | `POST /api/jobs/<id>/cancel` | | `{ok}` |
+| `POST /api/jobs/<id>/retry` | | a new job with the same kind and params (failed or cancelled jobs) |
 | `POST /api/upload` (raw body, header `X-Filename`) | audio bytes | `{upload}`; with header `X-Kind: lora` → saves an adapter `{lora, loras[]}` |
 | `POST /api/fetch-url` | `{url}` | `{upload, name, duration}` (yt-dlp) |
 | `POST /api/songs/<id>` | any of `{title, favorite, notes, rating, tags[], project, authorship{lyrics,composition,vocals,instrumentation,post_production,artwork}, artist, edit:"text to append to the edit log"}` | meta |
 | `DELETE /api/songs/<id>` | | `{ok}` |
 | `POST /api/songs/<id>/export` | `{fmt: wav24|wav16|flac|mp3|aac, source: "song.wav"|"master-loud.wav"|"mix-remix.wav"|"stems/vocals.wav", artist, album}` | `{file, url}` tagged with title/artist/AI disclosure/lyrics |
-| `POST /api/songs/<id>/score-midi` | | `{file:"score.mid"}` (abc2midi) |
+| `POST /api/songs/<id>/score-midi` | | `{file:"score.mid", lead}` (abc2midi; the song's audio starts `lead` seconds into the MIDI) |
 | `POST /api/songs/<id>/bundle` | `{stems: true}` | `{file, url}` release zip: best master, score, MIDI, provenance.json, LICENSES.txt, DISCLOSURE.txt, lyrics, stems |
 | `POST /api/score-check` | `{abc, lyrics, bpm, key}` | `{ok, issues[{level,msg}], length, sections[], key, tempo}` |
 | `POST /api/sections` | `{abc}` | `{sections}` |
@@ -52,6 +55,7 @@ project, notes, rating, tags, edits[{t,what}], region[t0,t1], reference, languag
 | kind | params | result |
 |---|---|---|
 | `song` (YuE2) | `style, lyrics, cot full|melody|off, abc?, max_seconds?, steps 8|16|32, seed, guidance (1.0; 1.2 = follow the words more), model q8_0|q4_0|bf16, vae f16|f32, sampling{semantic_penalty_window, abc_penalty_window, semantic_repetition_penalty, semantic_temperature, ...}, length_guard (default true), auto_check (default true), autofix (default true), ar_lora, ar_lora_scale, nar_lora, nar_lora_scale, parent?, from_seconds? (redo from playhead), mode (create|variation|restyle|cover|...), title, group/take/takes (takes), project, bpm, key, source_upload (cover), lyrics_from_asr (cover)` | `{song, autofix_job?}`. Auto check adds a "Checking take" stage; if a loop/silent section is found an auto-fix redo job is queued once. |
+| `flash` (ACE Music v1 Flash) | `style (required), lyrics, language (name or code; empty = automatic), max_seconds 5..600, seed, score (default true: write a score first), score_only, abc (sing this score), loop_depth 1..3 (passes, default 2), flash_steps (15), flash_model q8_0|q4_0, decoder "gpu" (default: Neural Engine), flash_lora, flash_lora_scale, auto_check (default true), mode (create|cover|...), title, group/take/takes, project, bpm, key, source_upload, lyrics_from_asr (cover)` | `{song}` with score.abc and semantic.json, so `render`, `replace`, `extend`, `switch` and redo (`song` + parent + from_seconds) work on it with YuE2. style + lyrics over `flash_text_limit` characters are refused. |
 | `plan` | same as song | score only (`stop_after=abc`) |
 | `render` | `parent, steps, vae, model` | re-render same tokens (studio render) |
 | `switch` | `parent, style_b, at_seconds` | style switch mid-song |

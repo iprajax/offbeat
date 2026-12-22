@@ -1,11 +1,14 @@
 """Song insight (lab/insight.py): chord names, Roman numerals, borrowed chords, cadences, loops, ABC melody parsing,
 MIDI writing/reading, structure agreement, "sounds like" scoring, tagger groups. Fast: no model, no audio.
 LAB_SLOW=1 also runs the numpy tool on the test song (structure, chords, MIDI)."""
-import json, os, shutil, sys, tempfile, types, unittest
+import json, os, shutil, subprocess, sys, tempfile, threading, time, types, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import emotion  # noqa: E402
 from lab import insight as I  # noqa: E402
+from tools import analyze_track  # noqa: E402
 
 ABC = """X:1
 T:
@@ -40,7 +43,8 @@ def fake_studio(songs_dir):
 
     def read_json(p, default=None):
         try:
-            return json.load(open(p))
+            with open(p) as f:
+                return json.load(f)
         except (OSError, ValueError):
             return default
     s.read_json = read_json
@@ -52,6 +56,9 @@ def fake_studio(songs_dir):
 class Chords(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(I.parse_chord("Bbm")["quality"], "min")
+        for k, want in (("Bbm", (10, "minor")), ("F# minor", (6, "minor")), ("A major", (9, "major")), ("Eb", (3, "major")), ("D mixolydian", (2, "major")),
+                        ("Dmix", (2, "major")), ("Ddor", (2, "minor")), ("E phrygian", (4, "minor")), ("B loc", (11, "minor")), ("F lydian", (5, "major")), ("none", None)):
+            self.assertEqual(I.parse_key(k), want, k)
         self.assertEqual(I.parse_chord("Bbm")["tones"], [10, 1, 5])
         self.assertEqual(I.parse_chord("F#7")["tones"], [6, 10, 1, 4])
         self.assertEqual(I.parse_chord("Cmaj7")["quality"], "maj7")
@@ -238,7 +245,8 @@ class Similar(unittest.TestCase):
         try:
             for sid, parent in (("a", None), ("b", "a"), ("c", "b")):
                 os.makedirs(os.path.join(d, sid))
-                json.dump({"parent": parent}, open(os.path.join(d, sid, "meta.json"), "w"))
+                with open(os.path.join(d, sid, "meta.json"), "w") as f:
+                    json.dump({"parent": parent}, f)
             I.S = fake_studio(d)
             self.assertEqual(I.lineage_root("c"), "a")
         finally:
@@ -284,7 +292,210 @@ class Wiring(unittest.TestCase):
     def test_endpoints(self):
         self.assertEqual(set(I.GET), {"structure", "chords", "midi", "instruments", "similar", "library-map"})
         self.assertEqual(set(I.JOBS), {"instruments", "insight-index", "insight"})
-        self.assertEqual(I.FEATURES_VERSION, int(open(I.TOOL).read().split("VERSION = ")[1].split()[0]))
+        self.assertEqual(I.FEATURES_VERSION, int(self.tool_version()))
+
+    @staticmethod
+    def tool_version():
+        with open(I.TOOL) as f:
+            return f.read().split("VERSION = ")[1].split()[0]
+
+
+class Library(unittest.TestCase):
+    """The real studio helpers on a throw-away library."""
+
+    def setUp(self):
+        import songstudio as S
+        self.S, self.old, self.songs = S, I.S, S.SONGS
+        self.tmp = S.SONGS = tempfile.mkdtemp(prefix="insight-songs-")
+        I.S = S
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        self.S.SONGS, I.S = self.songs, self.old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def song(self, sid, audio="sine=f=220:d=6:r=44100", **meta):
+        d = os.path.join(self.tmp, sid)
+        os.makedirs(d)
+        if audio:
+            subprocess.run([self.S.audiolab.FFMPEG, "-v", "error", "-f", "lavfi", "-i", audio, "-t", "6", os.path.join(d, "song.wav")], check=True)
+        self.S.write_json(os.path.join(d, "meta.json"), dict({"id": sid, "title": sid}, **meta))
+        return d
+
+    def fake_uv(self, body, cached=False):
+        p = os.path.join(self.tmp, ".uv")
+        with open(p, "w") as f:                                     # "-c ''" = is it in the cache?
+            f.write('#!/bin/sh\ncase "$*" in *" -c ") exit %d;; esac\n' % (not cached) + body)
+        os.chmod(p, 0o755)
+        m = mock.patch.object(I, "uv_bin", lambda: p)
+        m.start()
+        self.addCleanup(m.stop)
+
+    def test_the_new_music_model_plays_from_its_own_score(self):
+        for engine, kind, lead in (("ace_music", "score", self.S.score_lead(ABC)), ("yue2", "score", self.S.score_lead(ABC)), (None, "score", self.S.score_lead(ABC)), ("ace_step", None, 0.0)):
+            d = self.song("s-%s" % engine, None, engine=engine)
+            with open(os.path.join(d, "score.abc"), "w") as f:
+                f.write(ABC)
+            self.assertEqual(I.score_source(d)[1:], (kind, lead), engine)
+
+    def test_a_chatty_tool_does_not_block(self):
+        self.fake_uv("head -c 300000 /dev/zero | tr '\\0' 'w' >&2\necho '{\"ok\": true}'\n")
+        done = []
+        t = threading.Thread(target=lambda: done.append(I.run_tool(["x"])), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(done, ['{"ok": true}\n'])
+
+    def test_a_silent_tool_is_stopped_with_its_children(self):
+        self.fake_uv("sleep 30 &\necho $! > %s/pid\nwait\n" % self.tmp)
+        t0 = time.time()
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            I.run_tool(["x"], timeout=3)
+        self.assertLess(time.time() - t0, 12)
+        with open(os.path.join(self.tmp, "pid")) as f:
+            pid = int(f.read())
+        time.sleep(0.3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_a_cached_tool_needs_no_network(self):
+        body = 'case "$*" in *--offline*) echo cached;; *) echo "Failed to fetch: https://pypi.org/simple/numpy/" >&2; exit 2;; esac\n'
+        self.fake_uv(body, cached=True)
+        self.assertEqual(I.run_tool(["x"]), "cached\n")
+        self.fake_uv('case "$*" in *--offline*) exit 2;; *) echo fetched;; esac\n')
+        self.assertEqual(I.run_tool(["x"]), "fetched\n")
+
+    def test_a_failing_tool_says_why(self):
+        self.fake_uv("echo 'no numpy here' >&2\nexit 3\n")
+        with self.assertRaisesRegex(RuntimeError, "no numpy here"):
+            I.run_tool(["x"])
+
+    def test_indexing_skips_a_song_that_is_still_being_made(self):
+        self.song("20990101-000000-aaaa")
+        self.song(".work-20990101-000001-bbbb")
+        self.fake_uv("exit 1\n")
+        job = self.S.Job("insight-index", {})
+        with self.assertRaisesRegex(RuntimeError, "insight tool failed"):      # it got as far as the tool
+            I.job_index(job)
+
+    def test_instruments_of_a_song_without_audio(self):
+        self.song("s1", None)
+        with mock.patch.object(I, "tagger_path", lambda: __file__):
+            with self.assertRaisesRegex(ValueError, "no audio"):
+                I.job_instruments(self.S.Job("instruments", {"song": "s1"}))
+
+    def test_requests_at_the_same_time_write_whole_files(self):
+        p, errors = os.path.join(self.tmp, "v.json"), []
+
+        def write(k):
+            try:
+                for _ in range(100):
+                    I._write_json(p, {"k": [k] * 2000})
+                    with open(p) as f:
+                        json.load(f)
+            except Exception as e:
+                errors.append(repr(e))
+        ts = [threading.Thread(target=write, args=(k,)) for k in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(errors, [])
+
+    @unittest.skipUnless(os.path.exists(I.uv_bin()), "needs uv")
+    def test_a_silent_song_gives_valid_json(self):
+        self.song("s1", "anullsrc=r=44100:cl=stereo", engine="ace_step")
+
+        def no_constant(x):
+            raise AssertionError("%s in a reply" % x)
+        for r in (I.structure("s1"), I.chords("s1"), I.similar("s1")):
+            json.loads(json.dumps(r), parse_constant=no_constant)
+        for k in ("s2", "s3"):
+            shutil.copytree(os.path.join(self.tmp, "s1"), os.path.join(self.tmp, k))      # three equal songs: no spread to map
+        json.loads(json.dumps(I.library_map()), parse_constant=no_constant)
+
+    @unittest.skipUnless(os.path.exists(I.uv_bin()), "needs uv")
+    def test_the_tool_finds_ffmpeg_without_a_shell_path(self):
+        self.song("s1")
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            self.assertEqual(I.structure("s1")["duration"], 6.0)
+
+
+class Analysis(unittest.TestCase):
+    """emotion.py + tools/analyze_track.py on small made-up songs."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="analysis-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.makedirs(os.path.join(self.dir, "stems"))
+
+    def tone(self, name, expr):
+        out = os.path.join(self.dir, name)
+        subprocess.run([emotion.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", expr, "-ac", "2", "-ar", "44100", out], check=True)
+        return out
+
+    def write(self, name, text):
+        with open(os.path.join(self.dir, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def report(self, sections=None, title="T", **kw):
+        res = analyze_track.analyse(self.dir, title, sections, **kw)
+        with open(analyze_track.report(res, self.dir), encoding="utf-8") as f:
+            return res, f.read()
+
+    def test_score_timing(self):
+        head = "X:1\nM:4/4\nL:1/8\nQ:1/4=120\nK:C\n"
+        song = '% verse\nV: Vocal\n"C"z8|"G"z8|]\n% chorus\nV: Vocal\n"F"z8|]\n'
+        ch, secs, _ = emotion.chords_from_abc("%%score V1\n" + head + "%%MIDI program 1\n" + song)
+        self.assertEqual(ch, [(0.0, 2.0, "C"), (2.0, 4.0, "G"), (4.0, 6.0, "F")])            # "|]" is not a bar
+        self.assertEqual(secs, [("verse", 0.0), ("chorus", 4.0)])                           # "%%" is not a section
+        for q, bpm in (("120", 120), ("1/4=97.5", 97.5), ("1/8=120", 60), ("1/4=0", 100), ("0", 100), ("1/4", 100), ('1/4=90 "Slow"', 90)):
+            self.assertEqual(emotion.chords_from_abc(head.replace("1/4=120", q) + song)[2], bpm, q)
+
+    def test_a_song_shorter_than_the_window(self):
+        for secs in (1, 3):
+            self.tone("full.wav", "sine=f=220:d=%d" % secs)
+            res, page = self.report()
+            self.assertEqual([p["t"] for p in res["trajectory"]], [secs / 2.0])
+            self.assertIn("</html>", page)
+
+    def test_a_silent_song(self):
+        self.tone("full.wav", "anullsrc=d=8")
+        self.tone("stems/drums.wav", "anullsrc=d=8")
+        res, page = self.report()
+        self.assertEqual(res["groove"], {})                                                 # no drums: no invented 200 BPM
+        json.loads(json.dumps(res), parse_constant=self.fail)
+        self.assertNotIn("None", page.split("<h2>Method")[0])
+
+    def test_unreadable_audio_is_an_error_not_silence(self):
+        self.write("full.wav", "not audio")
+        with self.assertRaisesRegex(RuntimeError, "could not read full.wav"):
+            emotion.envelopes(os.path.join(self.dir, "full.wav"))
+
+    def test_text_in_the_report_stays_text(self):
+        bad = "</script><img src=x onerror=alert(1)>"
+        self.tone("full.wav", "sine=f=220:d=8")
+        self.write("score.abc", 'X:1\nM:4/4\nQ:1/4=120\nK:<i>Am\n% verse\nV: Vocal\n"Am"z8|\n')
+        self.write("lyrics_chunks.json", json.dumps([{"t0": 0, "t1": 8, "text": "hello there my friend " + bad}]))
+        self.write("tags.json", json.dumps([{"t": 0, "tags": [{"label": "Music", "score": 1}, {"label": bad, "score": 0.5}]}]))
+        _, page = self.report([(bad, 0.0)], 'दिल "की" ' + bad)
+        self.assertNotIn("<img", page)
+        self.assertNotIn("<i>", page)
+        self.assertEqual(page.count("</script>"), 1)
+        data = page.split("LY=")[1].split(",SEC=")[0]
+        self.assertTrue(json.loads(data)[0]["text"].endswith(bad))
+        node = shutil.which("node")
+        if node:                                                                            # the hover card builds HTML too
+            js = page.split("<script>")[1].split("</script>")[0].split("function show")[0]
+            out = subprocess.run([node, "-e", "const document={getElementById(){}};" + js + "console.log(info(0))"], capture_output=True, text=True, timeout=30)
+            self.assertIn("feels", out.stdout, out.stderr)
+            self.assertNotIn("<img", out.stdout)
+
+    def test_chords_follow_the_audio_of_a_generated_song(self):
+        self.tone("full.wav", "sine=f=220:d=8")
+        self.write("score.abc", 'X:1\nM:4/4\nQ:1/4=120\nK:C\n% verse\nV: Vocal\n"C"z8|"G"z8|\n% chorus\nV: Vocal\n"F"z8|"C"z8|\n')
+        res, _ = self.report(lead=1.4)
+        self.assertEqual([c[:2] for c in res["chords"]], [(0.0, 0.6), (0.6, 2.6), (2.6, 4.6), (4.6, 6.6)])
 
 
 @unittest.skipUnless(os.environ.get("LAB_SLOW"), "set LAB_SLOW=1 to run the numpy tool on the test song")

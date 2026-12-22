@@ -24,39 +24,66 @@ _DEV_V = {"अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "
 _DEV_M = {"ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
           "ं": "n", "ँ": "n", "ः": "h", "्": ""}
 _DEV_C = dict(zip("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ",
-                  "k kh g gh n c ch j jh n t th d dh n t th d dh n p ph b bh m y r l v sh sh s h l".split()))
-_DEV_C.update({"क़": "q", "ख़": "kh", "ग़": "g", "ज़": "z", "ड़": "r", "ढ़": "rh", "फ़": "f"})
+                  "k kh g gh n ch chh j jh n t th d dh n t th d dh n p ph b bh m y r l v sh sh s h l".split()))
+_DEV_NUKTA = {"क": "q", "ख": "kh", "ग": "g", "ज": "z", "ड": "d", "ढ": "dh", "फ": "f"}     # letter + nukta, as people romanise it (ladka)
+_NASAL = "ंँ"
+_GURMUKHI = {**{c: c - 0x100 for c in range(0x0A01, 0x0A66)}, 0x0A70: 0x0902, 0x0A71: None}      # same layout, one block up
 
 
-def devanagari_to_latin(text):
-    """Rough Hindi/Sanskrit transliteration so Devanagari ASR output can be compared with romanised lyrics."""
-    out, chars = [], list(text)
+def _sing_word(word):
+    """One Hindi word as people type it in Latin letters: sapne, dhadkan, mein, teri."""
+    sounds = []                              # [consonant or "", vowel or "", nasal]; "\0" marks an inherent a
+    chars = list(unicodedata.normalize("NFC", word))
     for i, c in enumerate(chars):
-        if c in _DEV_C or (c in "कखगजडढफ" and i + 1 < len(chars) and chars[i + 1] == "़"):
-            out.append(_DEV_C.get(c, ""))
-            nxt = chars[i + 1] if i + 1 < len(chars) else ""
-            if nxt == "़":
-                nxt = chars[i + 2] if i + 2 < len(chars) else ""
-            if nxt not in _DEV_M and not ("\u0900" <= nxt <= "\u097f" and nxt not in _DEV_C and nxt not in _DEV_V):
-                # inherent 'a' unless a vowel sign/virama follows or it ends a word (schwa deletion)
-                if nxt and "\u0900" <= nxt <= "\u097f":
-                    out.append("a")
+        if c in _DEV_C:
+            sounds.append([_DEV_NUKTA.get(c, _DEV_C[c]) if chars[i + 1:i + 2] == ["़"] else _DEV_C[c], "\0", ""])
         elif c in _DEV_V:
-            out.append(_DEV_V[c])
-        elif c in _DEV_M:
-            out.append(_DEV_M[c])
-        elif c == "़":
+            glide = "y" if c == "ए" and sounds and sounds[-1][1] else ""             # naye, liye
+            sounds.append([glide, _DEV_V[c], ""])
+        elif c in _DEV_M and sounds:
+            if c in _NASAL:
+                sounds[-1][2] = "n"
+            elif c == "ः":
+                sounds[-1][2] = "h"
+            else:
+                sounds[-1][1] = _DEV_M[c]
+    last = len(sounds) - 1
+    for i in range(last, 0, -1):             # the inherent a is silent at the end and between two voiced syllables
+        if sounds[i][1] != "\0" or sounds[i][2]:
             continue
-        else:
-            out.append(c)
-    return "".join(out)
+        joined = not sounds[i - 1][1]        # krishna, chandra keep theirs
+        if i == last:
+            if not (joined and sounds[i][0] in ("y", "r", "v", "n")):
+                sounds[i][1] = ""
+        elif not joined and not sounds[i - 1][2] and sounds[i + 1][0] and sounds[i + 1][1]:
+            sounds[i][1] = ""
+    out = ""
+    for i, (con, vow, nasal) in enumerate(sounds):
+        after = sounds[i + 1] if i < last else ["", "", ""]
+        if vow == "\0":
+            vow = "e" if i < last and after[0] == "h" and not after[1] else "a"      # rehta, pehle, yeh
+        elif vow == "ee" and after[0] == "y":
+            vow = "i"
+        elif i == last and not nasal:
+            vow = {"aa": "a", "ee": "i", "oo": "u"}.get(vow, vow)
+        elif nasal == "n":
+            vow = {"ee": "i", "e": "ei" if i == last else "e"}.get(vow, vow)         # nahin, mein
+        if nasal == "n" and after[0][:1] in ("p", "b", "m") and after[0]:
+            nasal = "m"
+        out += con + vow + nasal
+    return re.sub(r"([bcdgjkpt])h(?=\1h)", r"\1", out.replace("jn", "gy"))        # akkh, not akhkh
+
+
+def romanise(text):
+    """Hindi or Punjabi lyrics in the Latin spelling people sing from; everything else stays as it is."""
+    text = re.sub("ੱ(.)", r"\1੍\1", text).translate(_GURMUKHI)
+    text = text.replace("ॐ", "ओम").replace("।", ".")
+    return re.sub("[ऀ-ॣ॰-ॿ]+", lambda m: _sing_word(m.group(0)), text)
 
 
 def phonetic(text):
     """Loose romanised-phonetic key: tolerant of ASR spelling for Sanskrit/Hindi/English singing."""
-    if re.search("[\u0900-\u097f]", text or ""):
-        text = devanagari_to_latin(text)
-    s = _fold(text)
+    s = _fold(romanise(text or ""))
     s = re.sub(r"\[[^\]]*\]", " ", s)          # section tags
     s = re.sub(r"[^a-z\s]", " ", s)
     rules = [("sh", "s"), ("ch", "c"), ("ph", "f"), ("th", "t"), ("dh", "d"), ("bh", "b"), ("gh", "g"), ("kh", "k"),
@@ -137,9 +164,10 @@ def _allowed_count(phrase, allowed):
     return best
 
 
-def find_loops(words, min_run=5, max_gram=3, allowed=None, after=0.0, min_span=4.0):
+def find_loops(words, min_run=5, max_gram=3, allowed=None, after=0.0, min_span=4.0, max_pause=3.0):
     """Runs where the same 1..3-word phrase repeats >= min_run times in a row for >= min_span seconds, outside
-    phrases the lyrics repeat on purpose and after the first sung section. words: [{word,t0,t1}]."""
+    phrases the lyrics repeat on purpose and after the first sung section. words: [{word,t0,t1}]. A stuck singer does
+    not pause: "Mmm" hummed now and then through an interlude is not a loop."""
     toks = [phonetic(w["word"]) for w in words]
     loops, i = [], 0
     while i < len(toks):
@@ -151,7 +179,7 @@ def find_loops(words, min_run=5, max_gram=3, allowed=None, after=0.0, min_span=4
             if not all(gram):
                 continue
             k = 1
-            while toks[i + k * g:i + (k + 1) * g] == gram:
+            while toks[i + k * g:i + (k + 1) * g] == gram and words[i + k * g]["t0"] - words[i + k * g - 1]["t1"] <= max_pause:
                 k += 1
             if k >= min_run and (best is None or k * g > best[1] * best[0]):
                 best = (g, k)
@@ -192,11 +220,12 @@ def line_timings(lyrics, words):
     if not flat or not heard:
         return [{"line": t, "section": s, "t": None} for s, t in lines]
     sm = difflib.SequenceMatcher(None, [f[0] for f in flat], [h[0] for h in heard], autojunk=False)
-    first = {}
+    times = {}
     for a, b, n in sm.get_matching_blocks():
         for k in range(n):
-            li = flat[a + k][1]
-            first.setdefault(li, heard[b + k][1]["t0"])
+            times.setdefault(flat[a + k][1], []).append(heard[b + k][1]["t0"])
+    # the aligner may put a line's first word seconds early, in the break before it: start where the words run on
+    first = {li: next((t for t, after in zip(ts, ts[1:]) if after - t <= 4), ts[-1]) for li, ts in times.items()}
     out = []
     for li, (s, t) in enumerate(lines):
         out.append({"line": t, "section": s, "t": first.get(li)})
@@ -223,7 +252,7 @@ def evaluate(meta, meters, expected_seconds, tail_db, silences, vocal_sections, 
     dur = meters.get("duration") or 0
     if expected_seconds:
         ratio = dur / float(expected_seconds)
-        add("length", ratio >= 0.85, "Length %.0f s of %.0f s planned by the score (%.0f%%)." % (dur, expected_seconds, ratio * 100),
+        add("length", ratio >= 0.85, "Length %.0f s of %.0f s planned (%.0f%%)." % (dur, expected_seconds, ratio * 100),
             15, None if ratio >= 0.85 else ("bad" if ratio < 0.6 else "warn"))
     if tail_db is not None:
         add("ending", tail_db < -28, "Ending %s (last second at %.0f dB)." % ("fades out" if tail_db < -28 else "is abrupt", tail_db), 8)

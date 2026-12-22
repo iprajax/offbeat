@@ -11,16 +11,17 @@ PIDFILE=".studio.pid"
 LOG="logs/studio.log"
 
 ok() { curl -s --max-time 2 "$URL/api/status" | grep -q '"ok": true'; }
+# the saved pid counts only while it is still our server: after a reboot another program can own that number
+running() { [[ -f $PIDFILE ]] && ps -p "$(cat $PIDFILE)" -o command= 2>/dev/null | grep -q "songstudio.py"; }
 openit() { [[ "${1:-}" != "--no-open" ]] && (open "$URL" >/dev/null 2>&1 &) ; }
 
-if [[ -f $PIDFILE ]] && kill -0 "$(cat $PIDFILE)" 2>/dev/null; then
+if running; then
   echo "Already running (pid $(cat $PIDFILE)) → $URL"; openit "${1:-}"; exit 0
 fi
 if lsof -nP -iTCP:$PORT -sTCP:LISTEN >/dev/null 2>&1; then
   echo "Port $PORT is already in use — run ./stop.sh or set STUDIO_PORT." >&2; exit 1
 fi
-command -v audiocpp_cli >/dev/null || [[ -x /opt/homebrew/bin/audiocpp_cli ]] || {
-  echo "audio.cpp is missing. Install it with:  brew tap 0xShug0/audio-cpp && brew install audio-cpp" >&2; exit 1; }
+python3 -c 'import songstudio, sys; sys.exit(not songstudio.CLI)' || ./install_engine.sh || exit 1
 [[ -f models/Yue2-3B-GGUF/yue2-3b-q8_0.gguf ]] || ./download_models.sh || exit 1
 
 mkdir -p logs

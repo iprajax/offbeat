@@ -1,6 +1,7 @@
 """Edit lab tests (stdlib unittest; the numpy tool runs through uv when installed). No model runs.
 Run: python3 -m unittest tests.test_lab_edit -v"""
-import json, math, os, shutil, subprocess, sys, tempfile, unittest
+import json, math, os, random, shlex, shutil, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -159,6 +160,62 @@ class CutPlan(unittest.TestCase):
         with self.assertRaises(ValueError):
             edit.plan_cut(secs, db, dur, 100.0, keep=[9])
 
+    @staticmethod
+    def exhaustive(secs, db, dur, bpm, target):
+        """The plan's definition: the cheapest of every keep/drop, intro and ending combination."""
+        kinds, last, bar, best = [edit.kind_of(s["name"]) for s in secs], len(secs) - 1, 240.0 / bpm, None
+        choruses, verses = [[i for i, k in enumerate(kinds) if k in ks] for ks in (("chorus", "hook"), ("verse",))]
+        for mask in range(1 << max(0, last - 1)):
+            keep = [i for i in range(len(secs)) if i in (0, last) or not mask >> (i - 1) & 1]
+            pen = 0.0
+            for i in set(range(len(secs))) - set(keep):
+                if kinds[i] in kinds[:i]:
+                    pen += {"verse": 1.0, "chorus": 2.5, "hook": 2.5}.get(kinds[i], 1.5)
+                else:
+                    pen += {"verse": 9.0, "chorus": 14.0}.get(kinds[i], 3.0)
+            pen += 40.0 * bool(choruses and not set(choruses) & set(keep))
+            pen += 20.0 * bool(verses and not set(verses) & set(keep))
+            n0, n1 = secs[0]["bars"], secs[last]["bars"]
+            for ib in [None] + ([b for b in (8, 4, 2) if b < n0] if kinds[0] == "intro" and n0 > 4 else []):
+                for lb in [None] + (list(range(n1 - 2, 3, -2)) if n1 > 4 else []):
+                    length = edit.render_plan(secs, keep, db, dur, ib, lb)[1]
+                    p = pen + (0.0 if ib is None else {8: 0.5, 4: 1.0}.get(ib, 1.5))
+                    p += 0.0 if lb is None else 2.0 + 3.0 * (n1 - lb) / float(n1)
+                    cost = ((length - target) * 1.6 if length > target else target - length) + p * bar / 2.4
+                    if best is None or cost < best[0]:
+                        best = (cost, keep, length, "fade" if lb else "natural")
+        return best
+
+    def test_same_choice_as_trying_everything(self):
+        rnd = random.Random(7)
+        for _ in range(150):
+            n = rnd.randint(1, 8)
+            bars = [rnd.choice([1, 2, 4, 5, 8, 9, 12]) for _ in range(n)]
+            names = [rnd.choice(["intro", "verse", "chorus", "pre", "bridge", "hook", "inst", "outro"]) for _ in range(n)]
+            if rnd.random() < 0.6:
+                names[0] = "intro"
+            bpm = rnd.choice([86.0, 100.0, 127.3])
+            db = grid(sum(bars), 240.0 / bpm, 0.37)
+            starts = [sum(bars[:i]) for i in range(n)]
+            dur = round(db[-1] + 240.0 / bpm + 0.8, 3)
+            secs = edit.snap_sections([{"t": db[b] if b else 0.0, "name": k} for b, k in zip(starts, names)], db, dur)
+            if dur < 17:
+                continue
+            target = rnd.uniform(15, dur - 1.01)
+            p = edit.plan_cut(secs, db, dur, bpm, target=target)
+            cost, keep, length, ending = self.exhaustive(secs, db, dur, bpm, target)
+            self.assertEqual((p["kept"], p["length"], p["ending"], p["cost"]), (keep, length, ending, round(cost, 2)))
+
+    def test_many_sections_stay_fast(self):
+        names = ["intro"] + ["verse", "chorus"] * 13 + ["outro"]
+        db = grid(8 * len(names))
+        dur = db[-1] + 3.4
+        secs = edit.snap_sections([{"t": db[8 * i] if i else 0.0, "name": n} for i, n in enumerate(names)], db, dur)
+        t = time.time()
+        p = edit.plan_cut(secs, db, dur, 100.0, target=180)
+        self.assertLess(time.time() - t, 5)
+        self.assertLess(abs(p["length"] - 180), 12)
+
 
 @unittest.skipUnless(UV, "uv not installed")
 class Dsp(unittest.TestCase):
@@ -236,6 +293,174 @@ class Dsp(unittest.TestCase):
         self.assertAlmostEqual(y[int(0.2 * sr)], 1.0, places=3)
         self.assertAlmostEqual(y[int(0.5 * sr)], 0.0, places=3)
         self.assertAlmostEqual(y[int(0.8 * sr)], -1.0, places=3)
+        for t, v in ((0.0, 0.5), (0.388, 1.0), (0.4, 0.5), (0.412, 0.0)):      # a 10 ms raised-cosine ramp each side
+            self.assertAlmostEqual(y[int(round(t * sr))], v, delta=0.01)
+
+
+class Library(unittest.TestCase):
+    """Jobs and endpoints on a throwaway library, with the slow tools stubbed out."""
+    SID = "20260101-000000-abcd"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        for obj, name, value in ((S, "SONGS", os.path.join(self.tmp, "songs")), (edit, "CACHE", os.path.join(self.tmp, "cache")),
+                                 (S.audiolab, "duration", lambda path: 40.0)):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.song(self.SID)
+
+    def song(self, sid, **meta):
+        d = os.path.join(S.SONGS, sid)
+        os.makedirs(d)
+        open(os.path.join(d, "song.wav"), "wb").close()
+        S.write_json(os.path.join(d, "meta.json"), dict({"id": sid, "title": "T"}, **meta))
+
+    def grid_stub(self, delay=0.0):
+        runs = []
+
+        def analyze(job, wav, hint=None, sections=(), low=None, tmp=None):
+            runs.append((hint, list(sections)))
+            time.sleep(delay)
+            return {"bpm": hint or 100.0, "beats": grid(64, 0.6), "downbeats": grid(16), "chroma": [1.0] * 12, "key": "C major"}
+        return runs, mock.patch.object(edit, "analyze_wav", analyze)
+
+    def test_sections_added_later_are_used(self):
+        runs, stub = self.grid_stub()
+        with stub:
+            self.assertEqual(len(edit.get_info({"song": self.SID})["sections"]), 1)
+            S.update_meta(self.SID, {"sections": [{"t": 0, "name": "intro"}, {"t": 10.1, "name": "verse"}], "bpm": 101})
+            r = edit.get_info({"song": self.SID})
+            self.assertEqual([s["name"] for s in r["sections"]], ["intro", "verse"])
+            self.assertEqual(r["bpm"], 101.0)
+            S.update_meta(self.SID, {"key": "D minor", "title": "Renamed"})
+            self.assertEqual(edit.get_info({"song": self.SID})["declared_key"], "D minor")
+        self.assertEqual(len(runs), 2)          # the audio is only analysed again when the sections or the tempo change
+
+    def test_requests_at_the_same_time_share_one_analysis(self):
+        runs, stub = self.grid_stub(0.2)
+        with stub:
+            ts = [threading.Thread(target=edit.get_info, args=({"song": self.SID},)) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual(len(runs), 1)
+
+    def test_bad_numbers(self):
+        with self.assertRaises(ValueError):
+            edit.get_cut_plan({"song": self.SID, "target_seconds": "nan"})
+        with self.assertRaises(ValueError):
+            edit.job_cut(S.Job("cut", {"song": self.SID, "target_seconds": "nan"}))
+
+    def test_bad_values_fail_before_the_stems_are_made(self):
+        self.song("20260101-000000-beef")
+        runs, stub = self.grid_stub()
+        with stub, mock.patch.object(edit, "stems_of", side_effect=AssertionError("separated first")):
+            for v in ("loud", "nan"):
+                with self.assertRaisesRegex(ValueError, "vocal_db"):
+                    edit.job_mashup(S.Job("mashup", {"a": self.SID, "b": "20260101-000000-beef", "vocal_db": v}))
+            with self.assertRaisesRegex(ValueError, "key"):
+                edit.job_harmony(S.Job("harmony", {"song": self.SID, "key": "H flat"}))
+            with self.assertRaisesRegex(ValueError, "level_db"):
+                edit.job_harmony(S.Job("harmony", {"song": self.SID, "level_db": "nan"}))
+
+    def test_work_folders_are_never_shared(self):
+        with mock.patch.object(time, "time", return_value=1.0e9):
+            self.assertNotEqual(edit.workdir("an"), edit.workdir("an"))
+
+    def test_cleanup_leaves_running_work_alone(self):
+        live, dead = edit.workdir("live"), edit.workdir("dead")
+        for d, age in ((live, 600), (dead, 86400)):
+            os.utime(d, (time.time() - age,) * 2)
+        edit.cleanup_work()
+        self.assertEqual((os.path.isdir(live), os.path.isdir(dead)), (True, False))
+
+
+class Processes(unittest.TestCase):
+    def test_timeout_stops_the_tools_children(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = os.path.join(tmp, "pid")
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                edit.run_proc(None, ["/bin/sh", "-c", "sleep 60 & echo $! > '%s'; wait" % pid], "tool", timeout=2)
+            with open(pid) as f:
+                child = int(f.read())
+            for _ in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    return
+                time.sleep(0.1)
+            os.kill(child, 9)
+            self.fail("the tool's child process kept running")
+
+    def test_cancel_just_before_the_start(self):
+        job = S.Job("cut", {})
+        job.cancel = True                        # Cancel was pressed while no process was running
+        t = time.time()
+        with self.assertRaises(S.Cancelled):
+            edit.run_proc(job, ["/bin/sleep", "8"], "tool")
+        self.assertLess(time.time() - t, 4)
+
+    def test_shifts_run_together_and_one_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool, src = os.path.join(tmp, "rb tool"), os.path.join(tmp, "in.wav")
+            with open(tool, "w") as f:                    # copies its input after a second; fails when asked for -p 5
+                f.write('#!/bin/sh\nsleep 1\ncase "$*" in *"-p 5"*) echo broken; exit 3;; esac\n'
+                        'while [ $# -gt 2 ]; do shift; done\ncp "$1" "$2"\n')
+            os.chmod(tool, 0o755)
+            subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=d=1:r=48000", src], check=True)
+            out = [os.path.join(tmp, "o%d.wav" % i) for i in range(4)]
+            with mock.patch.object(edit, "rb_bin", lambda: tool):
+                t = time.time()
+                edit.rubberband(None, *[(src, o, i, 1.0, True, False) for i, o in enumerate(out)])
+                self.assertLess(time.time() - t, 2.5)
+                for o in out:
+                    self.assertAlmostEqual(edit.rms_db_of(o), edit.rms_db_of(src), delta=0.05)
+                with self.assertRaisesRegex(RuntimeError, "broken"):
+                    edit.rubberband(None, (src, out[0], 5, 1.0, True, False), (src, out[1], 1, 1.0, True, False))
+
+    @unittest.skipUnless(edit.rb_bin(), "Rubber Band is not installed")
+    def test_a_loud_stem_keeps_its_level(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = os.path.join(tmp, "in.wav"), os.path.join(tmp, "out.wav")
+            subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-f", "lavfi", "-i",
+                            "aevalsrc='0.89*sgn(sin(2*PI*110*t))*lt(mod(t,0.5),0.3)':d=8:s=48000",
+                            "-c:a", "pcm_f32le", src], check=True)
+            for semitones, ratio in ((2, 1.0), (0, 0.95)):
+                edit.rubberband(None, (src, out, semitones, ratio, False, False))
+                self.assertAlmostEqual(edit.rms_db_of(out), edit.rms_db_of(src), delta=0.5)
+                self.assertAlmostEqual(S.audiolab.duration(out), 8 * ratio, delta=0.05)
+
+    def test_retune_job_shifts_both_stems_in_one_go(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        sid, sent = "20260101-000000-abcd", []
+        d = os.path.join(tmp, "songs", sid)
+        os.makedirs(os.path.join(d, "stems"))
+        for name, freq, level in (("song", 330, 0.5), ("stems/vocals", 440, 0.25), ("stems/instrumental", 220, 0.5)):
+            subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "aevalsrc=%s*sin(2*PI*%d*t):d=6:s=48000" % (level, freq),
+                            "-ac", "2", os.path.join(d, name + ".wav")], check=True)
+        S.write_json(os.path.join(d, "meta.json"), {"id": sid, "title": "T", "has_stems": True})
+        grid_of = {"bpm": 100.0, "beats": grid(10, 0.6), "downbeats": grid(3), "chroma": [1.0] * 12, "key": "C major"}
+
+        def tool(job, cmd, what, **k):
+            sent.append(cmd[-1])
+            for line in cmd[-1].splitlines():
+                if " & p" in line:
+                    src, dst = shlex.split(line.split(" & p")[0])[-2:]
+                    shutil.copy(src, dst)
+            return ""
+        job = S.Job("retune-song", {"song": sid, "semitones": 2})
+        with mock.patch.object(S, "SONGS", os.path.join(tmp, "songs")), mock.patch.object(edit, "CACHE", os.path.join(tmp, "cache")), \
+                mock.patch.object(edit, "analyze_wav", lambda *a, **k: dict(grid_of)), mock.patch.object(edit, "rb_bin", lambda: "rb"), \
+                mock.patch.object(edit, "pitch_track", lambda *a, **k: [220.0] * 300), mock.patch.object(edit, "run_proc", tool), \
+                mock.patch.object(edit, "ff", wraps=edit.ff) as ff:
+            edit.job_retune(job)
+            new = S.song_dir(job.result["song"])
+            self.assertTrue(os.path.exists(os.path.join(new, "song.wav")))
+            self.assertEqual(S.read_json(os.path.join(new, "meta.json"))["edit"]["semitones"], 2)
+        self.assertEqual(len(sent), 1)                       # both stems in one go
+        self.assertEqual([a.args[1] for a in ff.call_args_list].count("restoring the level"), 2)
 
 
 class Registry(unittest.TestCase):

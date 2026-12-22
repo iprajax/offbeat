@@ -4,7 +4,8 @@
 
 // ================================================================== CREATE
 function seg(id, key, onchange) {
-  const el = $(id);
+  const el = $(id), label = el.parentElement.querySelector(".label-row label");
+  if (!el.hasAttribute("role")) { el.setAttribute("role", "group"); if (label) el.setAttribute("aria-label", label.textContent); }
   const set = v => { $$("button", el).forEach(b => { const on = b.dataset.v === String(v); b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }); };
   el.onclick = e => { const b = e.target.closest("button"); if (!b || b.disabled) return; store[key] = b.dataset.v; save(); set(b.dataset.v); onchange && onchange(b.dataset.v); };
   set(store[key]);
@@ -12,19 +13,24 @@ function seg(id, key, onchange) {
 }
 const setEngine = seg("#engineSeg", "engine", v => applyEngine(v));
 function applyEngine(v) {
-  document.body.classList.toggle("eng-ace", v === "ace");
-  $("#engineNote").innerHTML = v === "ace"
-    ? "ACE-Step 1.5 Turbo · MIT licence · ≈ 16 s load + 1 s per second of audio · sings 50+ languages incl. Hindi and Sanskrit · no score, so no score edits or redo-from-playhead."
-    : "YuE2-3B · writes an editable ABC score, then sings it · best in English and Mandarin (romanize other languages) · remakes reuse the saved tokens.";
+  document.body.dataset.engine = v;
+  $("#engineNote").textContent = {
+    yue2: "YuE2-3B · writes an editable ABC score, then sings it · best in English and Mandarin · remakes reuse the saved tokens.",
+    flash: "ACE Music v1 Flash · up to 10 minutes · 30 languages incl. Hindi; Punjabi, Urdu and 18 more can be tried · writes an editable score, or goes straight to audio · free to sell under US$500k yearly revenue.",
+    ace: "ACE-Step 1.5 Turbo · MIT licence · fastest draft · sings 50+ languages incl. Hindi and Sanskrit · no score, so no score edits or redo-from-playhead.",
+  }[v];
   $("#createBtn").innerHTML = `<span class="ms">play_arrow</span>${v === "ace" ? "Create draft" : "Create song"}`;
+  const dur = $("#aceDur"); dur.max = v === "flash" ? 600 : 240; dur.value = store.aceDur || 60; aceDurLabel(); fillLangs();
   renderTagbar(); renderSyll(); updateEstimate();
 }
+const setDepth = seg("#depthSeg", "flashDepth", updateEstimate);
 const setCot = seg("#cotSeg", "cot", v => { $("#cotHint").textContent = COT_HINT[v]; updateEstimate(); });
 $("#cotHint").textContent = COT_HINT[store.cot];
 seg("#lenSeg", "len", updateEstimate);
 seg("#qualSeg", "qual", updateEstimate);
 seg("#takesSeg", "takes", updateEstimate);
 seg("#scoreCotSeg", "scoreCot");
+const setCoverEng = seg("#coverEngSeg", "coverEng");
 
 // ---- prompt builder
 const B = store.b = Object.assign({ lang: "", genre: "", bpm: "", feel: "straight", key: "", mode: "major", metre: "4/4", voice: "", register: "",
@@ -121,7 +127,7 @@ const ADV = ["guidance", "abc_temperature", "abc_top_p", "abc_top_k", "semantic_
 $("#style").addEventListener("input", e => { if (e.isTrusted && store.bLink) { store.bLink = false; save(); syncBuilderUI(); } });
 
 function renderTagbar() {
-  const yue = store.engine !== "ace";
+  const yue = store.engine === "yue2";
   $("#tagbar").innerHTML = SECTION_TAGS.map(t => { const hum = yue && !isSung(t); return `<button data-t="${t}" class="${hum ? "hum" : ""}" title="${hum ? "YuE2 may hum through this section (no words)" : "insert [" + t + "]"}">[${t}]</button>`; }).join("");
 }
 $("#tagbar").onclick = e => {
@@ -163,7 +169,9 @@ function renderSyll() {
   $("#syll").innerHTML = lines.map(l => { const n = syllables(l); return `<div class="${n === "§" ? "tagl" : n > 14 ? "long" : ""}">${n}</div>`; }).join("");
   $("#syll").scrollTop = $("#lyrics").scrollTop;
   const sung = lines.filter(l => l.trim() && !/^\[.+\]$/.test(l.trim())).length, tags = lines.filter(l => /^\[.+\]$/.test(l.trim())).length;
-  $("#lyricsHint").textContent = `${sung} lines · ${tags} sections · ${store.engine === "ace" ? "any language" : "English / Mandarin best"}`;
+  const over = store.engine === "flash" ? flashChars() - flashLimit() : 0;
+  $("#lyricsHint").textContent = `${sung} lines · ${tags} sections · ${over > 0 ? over + " characters too long for ACE Flash" : store.engine === "flash" ? `${flashChars()} / ${flashLimit()} characters${/[\u0900-\u097f]/.test($("#lyrics").value) ? " · Hindi is sent in Latin letters: it sings that far better" : ""}` : store.engine === "ace" ? "any language" : "English / Mandarin best"}`;
+  $("#lyricsHint").classList.toggle("bad", over > 0);
 }
 $("#lyrics").addEventListener("input", renderSyll);
 $("#lyrics").addEventListener("scroll", () => ($("#syll").scrollTop = $("#lyrics").scrollTop));
@@ -181,9 +189,14 @@ $("#seedLast").onclick = () => { if (S.lastSeed == null) return toast("Select a 
 renderSeed();
 
 // ---- ACE-specific
-$("#aceLang").innerHTML = LANGUAGES.map(l => opt(l.toLowerCase(), l)).join("");
-$("#aceLang").value = store.aceLang || "english";
+const engineLangs = () => ((S.caps && S.caps.languages) || {})[store.engine] || {};       // {name: code}
+function fillLangs(pick = store.aceLang || "") {
+  const names = Object.keys(engineLangs());
+  $("#aceLang").innerHTML = opt("", "Automatic") + names.map(n => opt(n, n[0].toUpperCase() + n.slice(1))).join("");
+  $("#aceLang").value = names.includes(pick) ? pick : "";
+}
 $("#aceLang").onchange = () => { store.aceLang = $("#aceLang").value; save(); };
+$("#style").addEventListener("input", () => store.engine === "flash" && renderSyll());   // the character limit counts the style too
 $("#aceDur").value = store.aceDur;
 const aceDurLabel = () => ($("#aceDurVal").textContent = fmt(Number($("#aceDur").value)));
 $("#aceDur").oninput = () => { store.aceDur = $("#aceDur").value; save(); aceDurLabel(); updateEstimate(); };
@@ -211,20 +224,21 @@ function dropZone(el, fn) {
 }
 
 // ---- advanced
-const advBool = ["lengthGuard", "autoCheck", "autoFix"];
+const advBool = ["lengthGuard", "autoCheck", "autoFix", "flashCheck"];
+$("#flashGpu").checked = !!store.flashGpu; $("#flashGpu").onchange = () => { store.flashGpu = $("#flashGpu").checked; save(); updateEstimate(); };
 advBool.forEach(k => { $("#" + k).checked = store[k] !== false; $("#" + k).onchange = () => { store[k] = $("#" + k).checked; save(); }; });
 $("#followWords").checked = Number($("#guidance").value) === 1.2;
 $("#followWords").onchange = () => { $("#guidance").value = $("#followWords").checked ? "1.2" : ""; store.guidance = $("#guidance").value; save(); };
 $("#guidance").addEventListener("input", () => ($("#followWords").checked = Number($("#guidance").value) === 1.2));
 function winLabel(id, def) { const v = Number($("#" + id).value); $("#" + id + "Val").textContent = v ? `${v} frames · ${(v / FPS).toFixed(1)} s` : `engine default${def ? " (" + def + ")" : ""}`; }
 [["semWin", 50], ["abcWin", 0]].forEach(([k, d]) => { $("#" + k).value = store[k] || 0; winLabel(k, d); $("#" + k).oninput = () => { store[k] = $("#" + k).value; save(); winLabel(k, d); }; });
-["arLoraScale", "narLoraScale", "aceLoraScale"].forEach(k => { $("#" + k).value = store[k] || 1; const l = () => ($("#" + k + "Val").textContent = Number($("#" + k).value).toFixed(2)); l(); $("#" + k).oninput = () => { store[k] = $("#" + k).value; save(); l(); }; });
-["arLora", "narLora", "aceLora"].forEach(k => ($("#" + k).onchange = () => { store[k] = $("#" + k).value; save(); }));
+["arLoraScale", "narLoraScale", "aceLoraScale", "flashLoraScale"].forEach(k => { $("#" + k).value = store[k] || 1; const l = () => ($("#" + k + "Val").textContent = Number($("#" + k).value).toFixed(2)); l(); $("#" + k).oninput = () => { store[k] = $("#" + k).value; save(); l(); }; });
+["arLora", "narLora", "aceLora", "flashLora"].forEach(k => ($("#" + k).onchange = () => { store[k] = $("#" + k).value; save(); }));
 $("#resetAdv").onclick = () => {
   ADV.forEach(k => { $("#" + k).value = ""; store[k] = ""; });
   ["semWin", "abcWin"].forEach(k => { $("#" + k).value = 0; store[k] = "0"; winLabel(k, k === "semWin" ? 50 : 0); });
   advBool.forEach(k => { $("#" + k).checked = true; store[k] = true; });
-  $("#followWords").checked = false; save();
+  $("#followWords").checked = false; $("#flashGpu").checked = store.flashGpu = false; save(); updateEstimate();
 };
 $("#loraFile").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -235,7 +249,7 @@ $("#loraFile").onchange = async e => {
 };
 function fillLoras() {
   const list = (S.caps && S.caps.loras) || [];
-  ["arLora", "narLora", "aceLora"].forEach(k => {
+  ["arLora", "narLora", "aceLora", "flashLora"].forEach(k => {
     const sel = $("#" + k);
     sel.innerHTML = opt("", list.length ? "None" : "None — add one below") + list.map(l => opt(l.name, `${l.name}${l.mb ? " · " + l.mb + " MB" : ""}`)).join("");
     sel.value = list.some(l => l.name === store[k]) ? store[k] : "";
@@ -282,6 +296,22 @@ function aceParams() {
   if ($("#aceLora").value) { p.ace_lora = $("#aceLora").value; p.ace_lora_scale = Number($("#aceLoraScale").value); }
   return p;
 }
+// the engine cuts description + lyrics at this size without a word, so the UI counts and the server refuses
+const flashLimit = () => (S.caps && S.caps.flash_text_limit) || 4096;
+const flashChars = () => $("#style").value.trim().length + $("#lyrics").value.split("\n").map(l => l.trim()).join("\n").length + 23;
+function flashParams() {
+  const p = { style: $("#style").value.trim(), lyrics: $("#lyrics").value, language: $("#aceLang").value, max_seconds: Number($("#aceDur").value),
+    seed: store.random ? -1 : Number($("#seed").value || -1), score: store.cot !== "off", loop_depth: Number(store.flashDepth) || 2,
+    flash_model: $("#flashModel").value || undefined, decoder: $("#flashGpu").checked ? "gpu" : undefined, auto_check: $("#flashCheck").checked, project: curProject() };
+  const f = styleFacts(p.style); if (f.bpm) p.bpm = f.bpm; if (f.key) p.key = f.key;
+  if ($("#flashLora").value) { p.flash_lora = $("#flashLora").value; p.flash_lora_scale = Number($("#flashLoraScale").value); }
+  return p;
+}
+function flashSecs(p, abc) {
+  const r = (S.caps && S.caps.rates) || {}, s = p.max_seconds || 60, pass = { 1: .8, 2: 1, 3: 1.25 }[p.loop_depth || 2];
+  return (r.flash_load_s || 14) + (p.score && !abc ? (r.flash_abc_s || 12) * Math.max(.5, s / 60) : 0) + s * FPS / (r.flash_tps || 85) * pass
+    + s * (p.decoder === "gpu" ? r.flash_gpu_s || .9 : r.flash_ane_s || .38);
+}
 function songLength(lyrics, maxS, abc) {
   let est = abc ? scoreLength(abc) : 0;
   if (!est) {
@@ -307,6 +337,7 @@ function updateEstimate() {
   const ahead = S.jobs.filter(j => j.status === "running" || j.status === "queued").length;
   const tail = `${n > 1 ? ` (${n} takes)` : ""}${ahead ? ` · ${ahead} ahead in queue` : ""}`;
   if (ace) { const d = Number($("#aceDur").value) || 60; el.textContent = `ACE-Step · ${fmt(d)} audio · ~${fmt((16 + d) * n)} to render${tail}`; return; }
+  if (store.engine === "flash") { const p = flashParams(); el.textContent = `ACE Flash · ${fmt(p.max_seconds)} audio · ~${fmt(flashSecs(p) * n)} to render${tail}`; return; }
   const p = baseParams(); if (!p.lyrics.trim() && !p.style) { el.textContent = ""; return; }
   const { secs, t } = estimateSecs(p);
   el.textContent = `YuE2 · ≈ ${fmt(secs)} song · ~${fmt(t * n)} to render${tail}`;
@@ -317,27 +348,37 @@ $("#createBtn").onclick = () => {
     const p = aceParams(); if (!p.style) return toast("Add a style / caption");
     return submit("ace", p, "ACE · " + titleOf(p));
   }
+  if (store.engine === "flash") {
+    const p = flashParams(); if (!p.style) return toast("Add a style: ACE Flash needs a description");
+    return submit("flash", Object.assign(p, { mode: "create" }), titleOf(p));
+  }
   const p = baseParams();
   if (!p.lyrics.trim() && !p.style) return toast("Add a style and lyrics first");
   if (!p.style) return toast("Add a style prompt");
   submit("song", Object.assign(p, { mode: "create" }), titleOf(p));
 };
 $("#planBtn").onclick = () => {
+  if (store.engine === "flash") {
+    const p = flashParams(); if (!p.style) return toast("Add a style prompt");
+    return submit("flash", Object.assign(p, { mode: "plan", score_only: true }), "Score · " + titleOf(p), 1);
+  }
   const p = baseParams(); if (!p.style) return toast("Add a style prompt");
   if (p.cot === "off") p.cot = "full";
   submit("plan", Object.assign(p, { mode: "plan" }), "Score · " + titleOf(p));
 };
 function loadIntoCreate(m, withSeed) {
-  const ace = engineOf(m) === "ace";
-  store.engine = ace ? "ace" : "yue2"; setEngine(store.engine); applyEngine(store.engine);
+  const eng = engineOf(m), ace = eng !== "yue2", secs = eng === "flash" ? m.max_seconds : m.duration;
+  if (ace && secs) store.aceDur = Math.round(secs / 5) * 5;
+  store.engine = eng; setEngine(eng); applyEngine(eng);
   store.bLink = false;
   if (m.bpm) B.bpm = Number(m.bpm) || B.bpm;
   const k = String(m.key || m.keyscale || "").match(/^([A-G][#b]?)\s*(m(?:in(?:or)?)?|maj(?:or)?|major|minor)?$/i);
   if (k) { B.key = k[1]; B.mode = /^m(in)?/i.test(k[2] || "") && !/maj/i.test(k[2] || "") ? "minor" : "major"; }
   syncBuilderUI(); save();
   $("#style").value = m.style || ""; $("#lyrics").value = m.lyrics || ""; $("#preset").value = "";
-  if (!ace) { store.cot = m.cot === "ace" ? "full" : (m.cot || "full"); setCot(store.cot); $("#cotHint").textContent = COT_HINT[store.cot]; }
-  else { if (m.duration) { $("#aceDur").value = Math.round(m.duration / 5) * 5; store.aceDur = $("#aceDur").value; aceDurLabel(); } if (m.language) { const l = LANGUAGES.find(x => x.toLowerCase() === m.language || x.slice(0, 2).toLowerCase() === m.language); if (l) $("#aceLang").value = l.toLowerCase(); } }
+  if (eng !== "ace") { store.cot = m.cot === "ace" ? "full" : (m.cot || "full"); setCot(store.cot); $("#cotHint").textContent = COT_HINT[store.cot]; }
+  if (eng === "flash") { store.flashDepth = String(m.loop_depth || 2); setDepth(store.flashDepth); }
+  if (ace) fillLangs(Object.keys(engineLangs()).find(n => n === m.language || engineLangs()[n] === m.language) || "");
   if (withSeed) { store.random = false; $("#seed").value = m.seed; store.seed = m.seed; renderSeed(); if (!ace) { store.qual = String(m.steps || 8); seg("#qualSeg", "qual", updateEstimate); } }
   ["style", "lyrics"].forEach(k => { store[k] = $("#" + k).value; $("#" + k).dispatchEvent(new Event("input")); });
   save();
@@ -349,8 +390,12 @@ function capsChanged() {
   const fill = (sel, list, key) => { if (!list || !list.length) return; sel.innerHTML = list.map(m => `<option value="${m.key}" ${m.available ? "" : "disabled"}>${esc(m.label)}${m.available ? "" : " — not downloaded"}</option>`).join(""); sel.value = store[key] && list.find(m => m.key === store[key] && m.available) ? store[key] : list[0].key; sel.onchange = () => { store[key] = sel.value; save(); renderEngine(); }; };
   if (c) { fill($("#modelSel"), c.models, "model"); fill($("#vaeSel"), c.vaes, "vae"); }
   const tools = (c && c.tools) || {};
-  const aceBtn = $("#engineSeg button[data-v=ace]"); aceBtn.disabled = !tools.ace; aceBtn.title = tools.ace ? "" : "ACE-Step model not downloaded";
-  if (!tools.ace && store.engine === "ace") { store.engine = "yue2"; setEngine("yue2"); applyEngine("yue2"); }
+  if (c) { fill($("#flashModel"), c.flash_models, "flashModel"); fillLangs(); }
+  const need = { ace: "Run ./download_models.sh ace", flash: c && (c.flash_models || []).some(m => m.available) ? "Needs a newer engine: run ./install_engine.sh" : "Run ./download_models.sh flash" };
+  for (const k in need) { const b = $(`#engineSeg button[data-v=${k}]`); b.disabled = !tools[k]; b.title = tools[k] ? "" : need[k]; }
+  $("#coverEngSeg button[data-v=flash]").disabled = !tools.flash; $("#coverEngSeg button[data-v=flash]").title = tools.flash ? "" : need.flash;
+  if (c && store.coverEng === "flash" && !tools.flash) { store.coverEng = "yue2"; setCoverEng("yue2"); }
+  if (c && store.engine !== "yue2" && !tools[store.engine]) { store.engine = "yue2"; setEngine("yue2"); applyEngine("yue2"); }
   $("#transcribeBtn").title = tools.sheetsage2 ? "" : "Run ./download_models.sh cover";
   $("#coverLyr").disabled = !tools.asr; $("#coverSep").disabled = !tools.separator;
   $("#agentHint").textContent = c && c.agent ? "uses Claude Code on this Mac" : "Claude Code not found — use the manual prompt";
@@ -360,18 +405,26 @@ function capsChanged() {
 }
 
 // ================================================================== SCORE
-function scoreLength(abc) {
-  let bar = 4, quarter = .5, secs = 0, vocal = false;
+function scoreLength(abc) {          // songstudio.score_length(): bars written, less the rests before the first chord
+  let bar = 1, whole = 2, unit = 1 / 16, secs = 0, lead = null, vocal = false;
   const frac = s => { const [a, b] = s.trim().split("/").map(Number); return b ? a / b : a; };
-  for (const line of (abc || "").split("\n")) {
-    try {
-      if (line.startsWith("M:")) bar = frac(line.slice(2)) * 4;
-      else if (line.startsWith("Q:")) { const [u, t] = line.slice(2).split("="); quarter = 60 / (Number(t) * frac(u) * 4); }
-      else if (line.startsWith("V:")) vocal = line.replace(/\s/g, "").startsWith("V:Vocal");
-      else if (vocal && line.includes("|") && !line.startsWith("w:")) { const m = line.trim().match(/^Z(\d*)\|/); secs += (m ? Number(m[1] || 1) : (line.match(/\|/g) || []).length) * bar * quarter; }
-    } catch { }
+  for (const raw of (abc || "").split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("M:")) bar = frac(line.slice(2)) || bar;
+    else if (line.startsWith("L:")) unit = frac(line.slice(2)) || unit;
+    else if (line.startsWith("Q:")) { const [u, t] = line.slice(2).split("="); whole = 60 / (Number(t) * frac(u)) || whole; }
+    else if (line.startsWith("V:")) vocal = line.replace(/\s/g, "").startsWith("V:Vocal");
+    else if (vocal && line.includes("|") && !/^(w:|%)/.test(line)) for (const text of line.split("|").slice(0, -1)) {
+      const rest = text.trim().match(/^Z(\d*)$/);
+      if (lead == null && text.includes('"')) {
+        lead = secs;
+        for (const [, num, div] of text.slice(0, text.indexOf('"')).matchAll(/[_^=]*[A-Ga-gz][,']*(\d*)(\/?\d*)/g))
+          lead += Number(num || 1) / (div ? Number(div.slice(1) || 2) : 1) * unit * whole;
+      }
+      secs += (rest ? Number(rest[1] || 1) : 1) * bar * whole;
+    }
   }
-  return secs ? Math.max(0, secs - 35 / FPS) : 0;
+  return secs ? Math.max(0, secs - (lead ?? 35 / FPS)) : 0;
 }
 function loadScore(abc, song) {
   S.score = { source: song ? song.id : null, original: abc || "", seed: song ? song.seed : null, title: song ? song.title : null };
@@ -388,7 +441,7 @@ function renderSheet() {
   const len = scoreLength(abc), secs = (abc.match(/^% .+$/gm) || []).length;
   $("#abcInfo").textContent = abc.trim() ? `${len ? "≈ " + fmt(len) : ""}${secs ? " · " + secs + " sections" : ""}` : "";
   if (!window.ABCJS || !$("#pane-score").classList.contains("active")) return;
-  if (!abc.trim()) { $("#sheet").innerHTML = '<div class="empty-sheet">The sheet music appears here.</div>'; $("#sheetErr").textContent = ""; return; }
+  if (!abc.trim()) { S.visual = null; $("#sheet").innerHTML = '<div class="empty-sheet">The sheet music appears here.</div>'; $("#sheetErr").textContent = ""; return; }
   try {
     $("#sheet").innerHTML = '<div id="sheetInner"></div>';
     const vis = ABCJS.renderAbc("sheetInner", abc, { responsive: "resize", add_classes: true, scale: S.scoreScale, staffwidth: 640, wrap: { minSpacing: 1.6, maxSpacing: 2.6, preferredMeasuresPerLine: 3 } });
@@ -398,7 +451,7 @@ function renderSheet() {
 }
 function renderSongSheet() {
   if (!window.ABCJS || !S.cur) return;
-  if (!S.cur.abc) { $("#songSheet").innerHTML = `<div class="empty-sheet">${engineOf(S.cur) === "ace" ? "ACE-Step songs have no score." : "This song was made without a score (Direct mode)."}</div>`; return; }
+  if (!S.cur.abc) { $("#songSheet").innerHTML = `<div class="empty-sheet">${engineOf(S.cur) === "ace" ? "ACE-Step songs have no score." : "This song was made without a score (Direct)."}</div>`; return; }
   $("#songSheet").innerHTML = '<div id="songSheetInner"></div>';
   ABCJS.renderAbc("songSheetInner", S.cur.abc, { responsive: "resize", add_classes: true, wrap: { minSpacing: 1.6, maxSpacing: 2.6, preferredMeasuresPerLine: 4 }, staffwidth: 900 });
 }
@@ -409,17 +462,32 @@ $$(".subtab").forEach(t => (t.onclick = () => {
 }));
 $("#zoomIn").onclick = () => { S.scoreScale = Math.min(1.6, S.scoreScale + .15); renderSheet(); };
 $("#zoomOut").onclick = () => { S.scoreScale = Math.max(.6, S.scoreScale - .15); renderSheet(); };
-$("#playMelody").onclick = async () => {
+// plays a score with plain oscillators (a sound library would have to come from the internet); notes are scheduled 2 s ahead
+function playScore(visual, onEnd) {
+  const ctx = audioCtx(), out = ctx.createGain(), meter = visual.getMeterFraction(), t0 = ctx.currentTime + 0.1;
+  const whole = visual.millisecondsPerMeasure() / 1000 / (meter.num / meter.den);
+  const notes = visual.setUpAudio({}).tracks.flat().filter(n => n.cmd === "note").sort((a, b) => a.start - b.start);
+  let next = 0, end = t0, timer = 0;
+  out.connect(ctx.destination);
+  const stop = () => { clearInterval(timer); out.disconnect(); onEnd(); };
+  const tick = () => {
+    for (; next < notes.length && t0 + notes[next].start * whole < ctx.currentTime + 2; next++) {
+      const n = notes[next], at = t0 + n.start * whole, off = at + Math.max(0.05, n.duration * whole), o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "triangle"; o.frequency.value = 440 * 2 ** ((n.pitch - 69) / 12);
+      g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(n.volume / 500, at + 0.01); g.gain.setTargetAtTime(n.volume / 900, at + 0.01, 0.15); g.gain.setTargetAtTime(0, off, 0.03);
+      o.connect(g).connect(out); o.start(at); o.stop(off + 0.2); end = Math.max(end, off + 0.2);
+    }
+    if (next === notes.length && ctx.currentTime > end) stop();
+  };
+  timer = setInterval(tick, 500); tick();
+  return { stop };
+}
+$("#playMelody").onclick = () => {
+  if (S.synth) return S.synth.stop();
+  if (!S.visual) return toast("Nothing to play");
   const btn = $("#playMelody");
-  if (S.synth) { S.synth.stop(); S.synth = null; btn.innerHTML = '<span class="ms">play_arrow</span>Play melody'; return; }
-  if (!S.visual || !ABCJS.synth.supportsAudio()) return toast("Nothing to play");
-  btn.innerHTML = '<span class="ms">hourglass_top</span>Loading…';
-  try {
-    const synth = new ABCJS.synth.CreateSynth();
-    await synth.init({ audioContext: audioCtx(), visualObj: S.visual, options: { soundFontUrl: "https://paulrosen.github.io/midi-js-soundfonts/FluidR3_GM/" } });
-    await synth.prime(); await audioCtx().resume(); synth.start(); S.synth = synth;
-    btn.innerHTML = '<span class="ms">stop</span>Stop';
-  } catch (e) { btn.innerHTML = '<span class="ms">play_arrow</span>Play melody'; toast("Playback failed: " + e.message); }
+  S.synth = playScore(S.visual, () => { S.synth = null; btn.innerHTML = '<span class="ms">play_arrow</span>Play melody'; });
+  btn.innerHTML = '<span class="ms">stop</span>Stop';
 };
 const stripChords = abc => abc.split("\n").map(l => (/^[A-Za-z]:/.test(l) || l.startsWith("%")) ? l : l.replace(/"[^"]*"/g, "")).join("\n");
 $("#stripChords").onclick = () => { $("#abc").value = stripChords($("#abc").value); store.scoreCot = "melody"; seg("#scoreCotSeg", "scoreCot"); renderSheet(); toast("Chords removed — rendering as melody only"); };
@@ -431,7 +499,7 @@ $("#midiBtn").onclick = async () => {
   const abc = $("#abc").value.trim(); if (!abc) return toast("No score to export");
   const sid = S.score.source || (S.cur && S.cur.has_score ? S.cur.id : null);
   if (sid && abc === (S.score.source ? S.score.original : (S.cur.abc || "")).trim()) {
-    try { await act(`/api/songs/${sid}/score-midi`, {}); location.assign(`/files/songs/${sid}/score.mid?download=1`); toast("MIDI exported (shifted by the 1.4 s lead)"); return; }
+    try { const r = await act(`/api/songs/${sid}/score-midi`, {}); location.assign(`/files/songs/${sid}/score.mid?download=1`); toast(`MIDI exported. The song's audio starts ${r.lead} s into it.`); return; }
     catch (e) { toast("MIDI export: " + e.message + " — using the browser converter"); }
   }
   try {
@@ -455,11 +523,12 @@ $("#checkBtn").onclick = async () => {
 };
 $("#renderScoreBtn").onclick = () => {
   const abc = $("#abc").value.trim(); if (!abc) return toast("No score to render");
-  const p = baseParams(); if (!p.style) { tab("create"); return toast("Add a style in Create"); }
-  p.cot = store.scoreCot; p.abc = abc; p.mode = "remake"; p.parent = S.score.source;
+  const flash = store.engine === "flash", p = flash ? flashParams() : baseParams(); if (!p.style) { tab("create"); return toast("Add a style in Create"); }
+  if (flash) p.max_seconds = Math.min(600, Math.max(p.max_seconds, Math.ceil(scoreLength(abc)))); else p.cot = store.scoreCot;
+  p.abc = abc; p.mode = "remake"; p.parent = S.score.source;
   if ($("#scoreKeepSeed").checked && S.score.seed != null) p.seed = S.score.seed;
   p.note = abc === S.score.original ? "rendered from score" : "edited score";
-  submit("song", p, (S.score.title ? "Remake · " + S.score.title : titleOf(p)));
+  submit(flash ? "flash" : "song", p, (S.score.title ? "Remake · " + S.score.title : titleOf(p)));
 };
 
 // ================================================================== COVER
@@ -486,6 +555,7 @@ async function fetchCover() {
 $("#fetchBtn").onclick = fetchCover;
 $("#coverUrl").addEventListener("keydown", e => { if (e.key === "Enter") fetchCover(); });
 function showCoverSrc(url) {
+  URL.revokeObjectURL($("#coverAudio").src);
   $("#coverSrc").hidden = false; $("#coverName").textContent = S.cover.name + (S.cover.yt ? " · YouTube" : S.cover.song ? " · from library" : ""); $("#coverAudio").src = url;
   $("#transcribeBtn").disabled = !(S.caps && S.caps.tools.sheetsage2);
   $("#describeBtn").disabled = false;
@@ -506,6 +576,7 @@ function applyTranscript(t) {
 function updateCoverBtn() {
   const c2 = typeof cover2On === "function" && cover2On(), btn = $("#coverBtn"), style = $("#coverStyle").value.trim();
   if (c2) { const ly = $("#c2Lyrics"); if (ly && document.activeElement !== ly && ly.value !== $("#coverLyrics").value) ly.value = $("#coverLyrics").value; }
+  $("#coverEngField").hidden = c2;
   btn.disabled = c2 ? !((S.cover.upload || S.cover.song) && style && $("#coverLyrics").value.trim()) : !($("#coverAbc").value.trim() && style);
   btn.title = !btn.disabled ? "" : c2 ? "Needs a source song, lyrics and a style" : "Needs the transcribed melody and a style";
   const label = c2 ? "Make cover (second engine)" : "Make cover";
@@ -516,10 +587,11 @@ $("#coverFromBuilder").onclick = () => { $("#coverStyle").value = $("#style").va
 $("#coverOpenScore").onclick = () => { loadScore($("#coverAbc").value, null); $("#lyrics").value = $("#coverLyrics").value; store.lyrics = $("#lyrics").value; if ($("#coverStyle").value) $("#style").value = $("#coverStyle").value; save(); store.scoreCot = "melody"; seg("#scoreCotSeg", "scoreCot"); renderSyll(); tab("score"); };
 $("#coverBtn").onclick = () => {
   if (typeof cover2On === "function" && cover2On()) return cover2Go();
-  const p = baseParams();
-  Object.assign(p, { mode: "cover", cot: "melody", abc: $("#coverAbc").value.trim(), lyrics: $("#coverLyrics").value, style: $("#coverStyle").value.trim(),
+  const flash = store.coverEng === "flash", p = flash ? flashParams() : baseParams(), abc = $("#coverAbc").value.trim();
+  if (flash) { p.max_seconds = Math.min(600, Math.max(10, Math.ceil(scoreLength(abc)) + 2)); p.language = undefined; }
+  Object.assign(p, { mode: "cover", cot: "melody", abc, lyrics: $("#coverLyrics").value, style: $("#coverStyle").value.trim(),
     parent: S.cover.song || null, note: "cover of " + (S.cover.name || "a song"), source_upload: S.cover.upload || undefined, lyrics_from_asr: !!S.cover.asr });
-  submit("song", p, "Cover · " + (S.cover.name || titleOf(p)));
+  submit(flash ? "flash" : "song", p, "Cover · " + (S.cover.name || titleOf(p)));
 };
 $("#describeBtn").onclick = () => {
   if (!S.cover.upload && !S.cover.song) return toast("Add a song first");
@@ -610,8 +682,11 @@ async function loadRelease() {
   const m = S.cur;
   if (!m) { $("#relSource").textContent = "Select a song."; return; }
   $("#relSource").innerHTML = `Release checklist for <b>${esc(m.title)}</b>`;
-  try { S.release = await api(`/api/songs/${m.id}/release`); } catch (e) { S.release = null; $("#relLight").innerHTML = `<span class="small">Could not load release info: ${esc(e.message)}</span>`; return; }
+  let r = null, err;
+  try { r = await api(`/api/songs/${m.id}/release`); } catch (e) { err = e; }
   if (!S.cur || S.cur.id !== m.id) return;
+  S.release = r;
+  if (err) { $("#relLight").innerHTML = `<span class="small">Could not load release info: ${esc(err.message)}</span>`; return; }
   renderRelease();
 }
 function renderRelease() {
@@ -722,5 +797,5 @@ $("#agentRender").onclick = () => {
 
 function songChangedPanels() {
   const m = S.cur;
-  $("#midiBtn").title = m && m.has_score ? "Exact MIDI of the score, shifted by the 1.4 s score-to-audio lead" : "Exports the editor's ABC as MIDI in the browser";
+  $("#midiBtn").title = m && m.has_score ? "Exact MIDI of the written score" : "Exports the editor's ABC as MIDI in the browser";
 }

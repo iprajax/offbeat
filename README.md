@@ -1,25 +1,43 @@
-# OffBeat — a local AI song studio (YuE2-3B + ACE-Step 1.5)
+# OffBeat — a local AI song studio
 
-Write, sing and remake full songs with vocals on this Mac. Powered by **YuE2-3B** (m-a-p) through
-[audio.cpp](https://github.com/0xShug0/audio.cpp) on Metal. No Python ML stack, no cloud.
+Write, sing and remake full songs with vocals on this Mac, with [ACE Music](https://acemusic.ai) v1 Flash, YuE2-3B and
+ACE-Step 1.5 through [audio.cpp](https://github.com/0xShug0/audio.cpp) on Metal. No Python ML stack, no cloud; the
+page loads its fonts and scripts from this folder, so it works offline.
 
-- Engine: `audiocpp_cli` (Homebrew `0xshug0/audio-cpp/audio-cpp`, Metal build). It runs **once per job**, so
-  Stop really cancels, and the studio uses no memory while idle (~9 GB peak while rendering).
-- Backend: `songstudio.py` (Python stdlib only). Job queue, stage progress, saves to `outputs/songs/<id>/`.
+| Engine | Good for | Length | Outputs |
+|---|---|---|---|
+| **ACE Music v1 Flash** (Dec 2026) | whole songs, fast; 30 languages; writes an editable score | 5 s to 10 min | commercial use free up to US$500,000 yearly revenue, affiliates included; credit required when shared |
+| **YuE2-3B** | score-first work, redo from the playhead, style switch, region replace | up to the score's length | individuals may monetise; otherwise non-commercial |
+| **ACE-Step 1.5 Turbo** | repaint a region, extend, cover from audio | up to 10 min | MIT |
+
+- Engine: `engine/audiocpp_cli`, a pinned audio.cpp 0.9.9 build installed by `./install_engine.sh`. It runs **once per
+  job**, so Stop really cancels, and the studio uses no memory while idle (about 5 to 13 GB peak while rendering).
+- Backend: `songstudio.py` (Python stdlib only). Job queue, stage progress, saves to `outputs/songs/<id>/`. The Mac is kept
+  awake while a job runs (closing the lid still puts it to sleep).
 - UI: `web/` (plain HTML/CSS/JS; abcjs vendored for sheet music) at http://127.0.0.1:7870
 
-## Install (Homebrew, no sudo)
-    brew tap 0xShug0/audio-cpp && brew install audio-cpp     # the engine
+## Install (no sudo)
+    ./install_engine.sh                                      # the engine, into engine/ (pinned version, checked by hash)
     brew install ffmpeg abcmidi yt-dlp uv huggingface-cli    # audio I/O, score → MIDI, links, Python tools, model downloads
     brew install rubberband fribidi                          # key/tempo changes (Edit), Indic text in lyric videos (Share)
-    ./download_models.sh all                                 # models into models/ (`lab` tier for the Lab tools)
+    ./download_models.sh flash                               # ACE Music v1 Flash (6.8 GB); `all` for everything
 
 ## Run
     ./start.sh              # start in the background + open the browser
     ./start.sh --no-open
     ./status.sh             # running/queued jobs, engine memory
     ./stop.sh               # stop studio and any running render
-    ./download_models.sh [cover|studio|ace|extra|all]   # YuE2 Q8_0 + VAE required; studio = stems/aligner/tagger/MIDI; ace = second engine
+    ./download_models.sh [cover|studio|flash|ace|extra|lab|all]   # sizes are listed at the top of the script
+
+| Tier | Adds | Size |
+|---|---|---|
+| (none) | YuE2 Q8_0 + VAE, needed by the remake tools | 4.6 GB |
+| `cover` | melody and lyric transcription, vocal isolation, take checks | 5.5 GB |
+| `studio` | stems, word timing, sound tags, audio → MIDI | 1.3 GB |
+| `flash` | ACE Music v1 Flash Q8_0 | 6.8 GB |
+| `ace` | ACE-Step 1.5 Turbo | 10.1 GB |
+| `extra` | other sizes of YuE2, its VAE and Flash | 15.4 GB |
+| `lab` | drum and FX sounds, note reader, voice conversion, listening model… | ~27 GB |
 
 ## Features
 - **Create**: style + lyrics → song (48 kHz stereo). Presets, style chips, section tags, length cap (1/2/3 min/full),
@@ -52,11 +70,22 @@ Write, sing and remake full songs with vocals on this Mac. Powered by **YuE2-3B*
   (WAV, AAC, ABC, semantic tokens, settings, engine log).
 - Waveform with section markers from the score; click to set the playhead. Space plays, ←/→ seek, ⌘↵ submits.
 
+## ACE Music v1 Flash (added 2026-12-22)
+- **Create → Flash**: a style, optional lyrics and a language → a song with its written score. Passes (1 to 3) trade
+  speed for care; the counter shows how much of the model's 4,096-character limit the style and lyrics use.
+- **Score first / Render score**: write only the score (about 20 s), edit it, then sing it. **Cover**: choose "Sung by
+  Flash" to sing a transcribed melody.
+- Flash songs keep their score and music tokens, so **redo from the playhead, replace, extend, restyle, style switch
+  and studio render work on them with YuE2**.
+- The waveform decoder runs on the Neural Engine while the GPU writes the next part (62 s instead of 94 s for a 1:00
+  song, 36 dB signal-to-noise against the GPU decoder). *Reference decoder* in Advanced uses the GPU only.
+- **Queue**: failed jobs have a **Retry** button, and waiting jobs survive a restart of the studio.
+
 ## Studio (added 2026-12-03)
 - **Layout**: library · arrangement (sections, waveform, loop flags, vocal presence, synced lyrics, 8 stem lanes with
   mute/solo/faders) · inspector (Create, Score, Cover, Mix & Master, Release, Agent) · job queue dock. Dark graphite +
   coral by default, light theme, `?` lists keyboard shortcuts.
-- **Two engines**: YuE2 (score-first, editable) and **ACE-Step 1.5 Turbo** (MIT; 50+ languages; 30 s song ≈ 47 s,
+- **Engines**: YuE2 (score-first, editable) and **ACE-Step 1.5 Turbo** (MIT; 50+ languages; 30 s song ≈ 47 s,
   12.6 GB peak). ACE-Step also repaints a region and extends a song.
 - **Prompt builder**: genre (with BPM hints), tempo, key/mode, metre, voice, delivery, instruments (incl. Indian),
   mood, mix → one style line; structure templates, more section tags, syllable counter, LoRA adapters.
@@ -119,7 +148,15 @@ Write, sing and remake full songs with vocals on this Mac. Powered by **YuE2-3B*
 - Tests: `python3 -m unittest discover -s tests -v` (backend) and `node tools/ui-test.mjs <shots|lab|lab2|emotion|emoperf|ux>`
   (UI; `W=1280 H=800` for the small size; songs are picked from the library, missing preconditions are skipped).
 
-## Speed (base M5 MacBook Air, Q8_0, measured 2026-12-02)
+## Speed (M5 Pro, 24 GB, measured 2026-12-22)
+| Job | Time | Peak memory |
+|---|---|---|
+| Flash, 1:00 song with score | 62 s | 8.4 GB |
+| same, reference decoder (GPU only) | 94 to 104 s | 7.2 to 7.9 GB |
+| Flash, 2:30 and 3:55 songs, from Create to the finished take check | 182 s, 284 s | – |
+| YuE2 Q8_0, 1:00 song with score, 8 steps | 39 to 42 s | 5.4 GB |
+
+## Speed (base M5 MacBook Air, YuE2 Q8_0, measured 2026-12-02)
 Score ≈ 50 tokens/s (~240 + 45 per lyric line, for the whole song even when length is capped).
 Singing ≈ 47–54 tokens/s (25 tokens = 1 s of audio).
 Acoustic render ≈ 1.3–1.8 ms per frame per step; VAE ≈ 2.3 ms per frame.
@@ -135,17 +172,31 @@ Acoustic render ≈ 1.3–1.8 ms per frame per step; VAE ≈ 2.3 ms per frame.
 Estimates self-calibrate (`outputs/rates.json`).
 
 ## Notes
-- YuE2 sings **English and Mandarin**. For other languages, write the lyrics romanized (Latin letters).
+- YuE2 sings **English and Mandarin** best.
+- **Hindi and Punjabi**, measured 2026-12-22 on one 45 s song each: the share of the lyric a speech recogniser heard back,
+  one number per take.
+
+  | Engine | Hindi, Devanagari | Hindi, Latin letters | Punjabi, Gurmukhi | Punjabi, Latin letters |
+  |---|---|---|---|---|
+  | ACE Music v1 Flash | 47, 47, 43% | 91, 96, 96% | 82, 88% | 95, 89% |
+  | YuE2 | 93, 72% | 64, 77% | – | – |
+  | ACE-Step 1.5 | 92, 93% | 77, 92% | – | – |
+
+  So Flash gets Devanagari lyrics converted to Latin letters (`qc.romanise`); the song keeps the lyrics as you wrote them.
 - Licences: YuE2 weights CC BY-NC 4.0 (non-commercial). Covers of others' songs are for personal use.
-- Tests: `node tools/ui-test.mjs shots|flows|create|remakes|takes|youtube|eval` (headless Chrome; screenshots in tools/out/). `shots` = layout + interaction checks, no jobs; `flows` = master/stems/check/remix/export/bundle on `FLOW_SONG`; `create` = one 30 s YuE2 + one 20 s ACE render.
+- Tests: `node tools/ui-test.mjs shots|flash|flows|create|remakes|takes|youtube|eval` (headless Chrome; screenshots in tools/out/). `shots` = layout + interaction checks, no jobs; `flows` = master/stems/check/remix/export/bundle on `FLOW_SONG`; `create` = one 30 s YuE2 + one 20 s ACE render.
 
 ## Licence and credits
-- **Code:** MIT (see `LICENSE`). Bundled: abcjs (MIT) and d3 (ISC) in `web/vendor/` with their licence files.
+- **Code:** MIT (see `LICENSE`). Bundled: abcjs (MIT), d3 (ISC) and the Google Sans Flex, Roboto Mono and Material Symbols fonts
+  in `web/vendor/` with their licence files.
 - **Models are not included** and keep their own licences; read them before releasing music:
+  **[ACE Music](https://acemusic.ai) v1 Flash** (ACE Music licence: commercial use is free while yearly revenue,
+  affiliates included, is at most US$500,000; an app made available to others must show "ACE Music" linked to
+  https://acemusic.ai where people create or play music, which the studio's footer does),
   YuE2-3B (CC BY-NC 4.0, with an individual-creator permission in the upstream MODEL_LICENSE), ACE-Step 1.5,
   Qwen3-ASR + ForcedAligner, Mel-Band RoFormer, HTDemucs, SheetSage2 (non-commercial), ROSVOT, CED, Apollo,
   Stable Audio 3 Small, Magenta RealTime 2, SoulX-Singer, Audio Flamingo (non-commercial), SAM-Audio, UniverSR,
   MuLaCover (non-commercial). The studio's Release tab shows a licence light per song.
-- **Engine:** [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0). `docs/models/` are copied from its docs.
+- **Engine:** [audio.cpp](https://github.com/0xShug0/audio.cpp) (Apache-2.0). Model options: its `docs/models/`.
 - Covers of other people's songs are for personal use unless you hold the rights.
 

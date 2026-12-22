@@ -10,9 +10,11 @@ encodes H.264 + AAC. This ffmpeg has no drawtext/libass, which is why the text i
 
 Lyric timing, best first: the written lyrics force-aligned on the separated vocal (one alignment per sung section,
 cached in share/align.json), else the take check's heard words matched to the written lines, else the lines spread
-over the score's sections. The audio runs 1.4 s ahead of the score; meta.sections already carry that shift.
+over the score's sections. The audio runs ahead of the score (songstudio.song_lead); meta.sections already carry that shift.
 """
-import array, difflib, json, math, os, re, shutil, subprocess, tempfile, time
+import array, difflib, functools, json, math, os, re, shutil, subprocess, tempfile, threading, time
+
+from audiolab import uv_python
 
 S = None
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -60,19 +62,30 @@ def tool_cmd(*args):
     uv = uv_bin()
     if not uv:
         raise RuntimeError("uv is not installed (brew install uv): the video pictures need it")
-    return [uv, "run", "-q", "--python", "3.12", "--with", "pillow", "--with", "numpy", "python", TOOL] + [str(a) for a in args]
+    return uv_python(uv, "pillow", "numpy") + [TOOL] + [str(a) for a in args]
+
+
+def output_of(job, proc, timeout, what):
+    """Output of a helper process. It is stopped when the job is cancelled or the time is up."""
+    if job is not None:
+        job.proc = proc
+        if job.cancel:
+            S.stop_process(proc)
+    try:
+        return proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        S.stop_process(proc)
+        proc.communicate()
+        raise RuntimeError("%s did not finish in %d s" % (what, timeout))
+    finally:
+        if job is not None:
+            job.proc = None
 
 
 def run_tool(job, *args, timeout=600):
     proc = subprocess.Popen(tool_cmd(*args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", env=tool_env(), start_new_session=True)
-    if job is not None:
-        job.proc = proc
-    try:
-        out = proc.communicate(timeout=timeout)[0]
-    finally:
-        if job is not None:
-            job.proc = None
+    out = output_of(job, proc, timeout, "the picture tool")
     if job is not None and job.cancel:
         raise S.Cancelled()
     if proc.returncode != 0:
@@ -120,8 +133,8 @@ def url(sid, rel):
 def slug(text):
     """ASCII file-name part (Devanagari is romanised; other scripts fall back to "song")."""
     t = str(text or "")
-    if S and re.search("[\u0900-\u097f]", t):
-        t = S.qc.devanagari_to_latin(t)
+    if S:
+        t = S.qc.romanise(t)
     t = re.sub(r"[^a-z0-9\s-]", "", t.lower()).strip()
     t = re.sub(r"[\s_-]+", "-", t)
     return t[:48].strip("-") or "song"
@@ -162,12 +175,12 @@ def score_tempo(abc):
 
 
 def sections_of(d, meta, dur):
-    """[(name, t0, t1)] in audio time (meta.sections already carry the 1.4 s lead of the audio over the score)."""
+    """[(name, t0, t1)] in audio time (meta.sections already carry the lead of the audio over the score)."""
     secs = meta.get("sections")
     if not secs:
         abc_p = os.path.join(d, "score.abc")
         abc = read_text(abc_p) if os.path.exists(abc_p) else ""
-        secs = S.score_sections(abc) if abc else []
+        secs = S.score_sections(abc, meta) if abc else []
     secs = [(str(x.get("name") or "").strip().lower(), float(x.get("t") or 0)) for x in secs]
     return [(n, t0, secs[i + 1][1] if i + 1 < len(secs) else dur) for i, (n, t0) in enumerate(secs) if t0 < dur]
 
@@ -175,7 +188,8 @@ def sections_of(d, meta, dur):
 def bar_grid(d, meta, dur, secs):
     """Bar start times in audio seconds -> (list, seconds per bar, source)."""
     abc_p = os.path.join(d, "score.abc")
-    st = score_tempo(read_text(abc_p)) if os.path.exists(abc_p) else None
+    abc = read_text(abc_p) if os.path.exists(abc_p) else ""
+    st = score_tempo(abc) if abc else None
     if st:
         bar, src = st[0], "score"
     else:
@@ -186,7 +200,7 @@ def bar_grid(d, meta, dur, secs):
         bar, src = 4 * 60.0 / float(bpm), "bpm"
     anchor = next((t0 for _, t0, _ in secs if t0 > 0), None)
     if anchor is None:
-        anchor = (-S.LEAD / float(S.FPS)) if st else 0.0     # bar 1 of the score sits 1.4 s before the audio start
+        anchor = -S.song_lead(meta, abc) if st else 0.0      # bar 1 of the score sits before the audio start
     first = anchor - bar * math.floor((anchor + 1e-6) / bar)
     grid, t = [], first
     while t < dur:
@@ -202,6 +216,12 @@ def envelope(path, step=0.25):
     """RMS in dB per step seconds (mono 8 kHz)."""
     if not path or not os.path.exists(path):
         return []
+    st = os.stat(path)
+    return list(_envelope(path, step, (st.st_mtime_ns, st.st_size)))
+
+
+@functools.lru_cache(maxsize=16)
+def _envelope(path, step, stamp):
     r = subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-i", path, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
                        capture_output=True, timeout=180)
     a = array.array("h")
@@ -354,12 +374,12 @@ def _dur(num, slashes, den):
     return d
 
 
-def score_vocal(abc):
+def score_vocal(abc, meta=None):
     """The vocal voice of a YuE2 score -> {"sections": [(name, t)], "notes": [(t, dur, midi)]} in AUDIO seconds
-    (score time minus the 1.4 s the audio runs ahead), or None."""
+    (score time minus the seconds the audio runs ahead), or None."""
     import fractions
     unit_beats, quarter, bar_units = 0.25, 0.5, 16.0
-    lead = (S.LEAD / float(S.FPS)) if S else 1.4
+    clock = S.score_clock(meta or {}, abc)
     voice, t, sections, notes, name, bars, keyacc = None, 0.0, [], [], None, [], {}
     for line in (abc or "").splitlines():
         st = line.strip()
@@ -384,16 +404,16 @@ def score_vocal(abc):
         if voice != "vocal" or "|" not in st or st.startswith(("w:", "%", "V:")) or re.match(r"^[A-Za-z]:", st):
             continue
         if name:
-            sections.append((name, round(t * unit_beats * quarter - lead, 3)))
+            sections.append((name, round(clock(t * unit_beats * quarter), 3)))
             name = None
         bar_t, in_bar, local = t, 0.0, {}
-        bars.append(round(t * unit_beats * quarter - lead, 3))
+        bars.append(round(clock(t * unit_beats * quarter), 3))
         for m in NOTE_TOKEN.finditer(st):
             tok = m.group(0)
             if tok == "|":
                 t = bar_t + max(in_bar, 0.0)
                 bar_t, in_bar, local = t, 0.0, {}
-                bars.append(round(t * unit_beats * quarter - lead, 3))
+                bars.append(round(clock(t * unit_beats * quarter), 3))
                 continue
             if m.group(2):
                 d = _dur(m.group(4), m.group(5), m.group(6))
@@ -404,7 +424,7 @@ def score_vocal(abc):
                 pc = PCS[letter] + shift
                 octv = 5 if m.group(2).islower() else 4
                 octv += m.group(3).count("'") - m.group(3).count(",")
-                notes.append((round((bar_t + in_bar) * unit_beats * quarter - lead, 3), round(d * unit_beats * quarter, 3),
+                notes.append((round(clock((bar_t + in_bar) * unit_beats * quarter), 3), round(d * unit_beats * quarter, 3),
                               12 * (octv + 1) + pc))
                 in_bar += d
             elif m.group(7):
@@ -455,12 +475,12 @@ def split_notes(notes, line_syll, bars, beat):
     return cuts[::-1]
 
 
-def score_lines(wl, abc, secs, voc_env=None, env_step=0.05):
+def score_lines(wl, abc, secs, voc_env=None, env_step=0.05, meta=None):
     """Time the written lines from the score's vocal notes: lyric blocks pair with the sung sections in order, the
     block's syllables are spread over the section's notes in order (YuE2 sings one syllable per note, about), each
     word starts on the note of its first syllable. -> (lines or None, fit) where fit = share of note time where the
     vocal stem is actually voiced (None without a stem)."""
-    sv = score_vocal(abc)
+    sv = score_vocal(abc, meta)
     if not sv or not sv["sections"]:
         return None, None
     ssecs = sv["sections"]
@@ -557,14 +577,14 @@ def time_lines(sid, d, meta, dur, align=None):
     lyrics = meta.get("lyrics") or ""
     wl = written_lines(lyrics)
     if not wl:
-        return [], "none"
+        return [], "none", None
     secs = sections_of(d, meta, dur)
     lines, summary, score_fit = None, "aligned", None
     abc_p = os.path.join(d, "score.abc")
     if os.path.exists(abc_p):                          # a YuE2 score: the notes the words were sung on
         voc = os.path.join(d, "stems", "vocals.wav")
         env = envelope(voc, 0.05) if os.path.exists(voc) else None
-        got, score_fit = score_lines(wl, read_text(abc_p), secs, env)
+        got, score_fit = score_lines(wl, read_text(abc_p), secs, env, meta=meta)
         if got and (score_fit is None or score_fit >= SCORE_FIT_MIN):
             lines, summary = got, "score"
     if lines is None and align:
@@ -836,11 +856,12 @@ def cover_png(sid, d, meta, title, artist):
     """The song's cover.png if it has one, else a cover drawn by the release module into share/cover.png
     (meta is not touched)."""
     own = os.path.join(d, "cover.png")
-    if os.path.exists(own):
+    shows = meta.get("cover") or {}
+    if os.path.exists(own) and (shows.get("title", title), shows.get("artist", artist)) == (title, artist):
         return own
     sd = share_dir(sid)
-    png = os.path.join(sd, "cover.png")
-    if os.path.exists(png) and mtime(png) >= mtime(os.path.join(d, "meta.json")) - 1e9:
+    png, label = os.path.join(sd, "cover.png"), os.path.join(sd, "cover.json")
+    if os.path.exists(png) and S.read_json(label, None) == [title, artist]:
         return png
     rel = release()
     try:
@@ -852,6 +873,7 @@ def cover_png(sid, d, meta, title, artist):
         with open(sp, "w", encoding="utf-8") as f:
             f.write(svg)
         rel.rasterise(sp, png)
+        S.write_json(label, [title, artist])
         return png
     except Exception as e:                              # no cover: the picture tool draws a plain one
         S.log("share: cover failed", e)
@@ -973,28 +995,22 @@ def render(job, sid, size_key, a, b, style, kind, name, title_card=True, fades=(
         pic = subprocess.Popen(tool_cmd("frames", sp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tool_env(),
                                start_new_session=True)
         enc = subprocess.Popen(cmd, stdin=pic.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        pic.stdout.close()
         job.proc = enc
         err_pic = b""
         nframes = int(round(L * FPS))
-        while True:
+        with pic, enc:
+            pic.stdout.close()
+            for line in pic.stderr:
+                if job.cancel:
+                    break
+                err_pic += line
+                m = re.match(rb"frame (\d+)/(\d+)", line)
+                if m and job.tracker is None:
+                    job.progress = min(0.97, 0.1 + 0.85 * int(m.group(1)) / float(max(1, nframes)))
             if job.cancel:
-                for p in (pic, enc):
-                    try:
-                        p.kill()
-                    except OSError:
-                        pass
+                enc.kill()                                       # the picture tool ends when nobody reads its frames
                 raise S.Cancelled()
-            line = pic.stderr.readline()
-            if not line:
-                break
-            err_pic += line
-            m = re.match(rb"frame (\d+)/(\d+)", line)
-            if m and job.tracker is None:
-                job.progress = min(0.97, 0.1 + 0.85 * int(m.group(1)) / float(max(1, nframes)))
-        pic.wait()
-        pic.stderr.close()
-        enc_err = enc.communicate()[1]
+            enc_err = enc.communicate()[1]
         job.proc = None
         if pic.returncode != 0:
             raise RuntimeError("picture tool failed: %s" % err_pic.decode("utf-8", "replace")[-800:])
@@ -1002,7 +1018,8 @@ def render(job, sid, size_key, a, b, style, kind, name, title_card=True, fades=(
             raise RuntimeError("video encode failed: %s" % enc_err.decode("utf-8", "replace")[-800:])
         render_s = time.time() - t_start
         shutil.move(part, out)
-        poster_t = next((ln["words"][len(ln["words"]) // 2]["t1"] for ln in lines if ln["t0"] >= a + 1 and ln["words"]), a + L / 2)
+        poster_t = next((ln["words"][len(ln["words"]) // 2]["t1"] for ln in lines
+                         if ln["t0"] >= a + 1 and ln["t1"] <= b - 1 and ln["words"]), a + L / 2)
         poster = os.path.join(sd, name + ".png")
         ff(["-y", "-ss", "%.3f" % (poster_t - a), "-i", out, "-frames:v", "1", "-update", "1", poster], "poster")
     finally:
@@ -1248,15 +1265,10 @@ def pitch_track(job, voc, tmp):
     mono = os.path.join(tmp, "f0.wav")
     ff(["-y", "-i", voc, "-ac", "1", "-ar", "32000", "-c:a", "pcm_s16le", mono], "pitch prep")
     out = os.path.join(tmp, "f0.json")
-    cmd = [uv, "run", "-q", "--python", "3.12", "--with", "numpy", "python", os.path.join(ROOT, "tools", "f0_track.py"),
-           "track", mono, out]
+    cmd = uv_python(uv, "numpy") + [os.path.join(ROOT, "tools", "f0_track.py"), "track", mono, out]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             start_new_session=True)
-    job.proc = proc
-    try:
-        log = proc.communicate(timeout=900)[0]
-    finally:
-        job.proc = None
+    log = output_of(job, proc, 900, "pitch tracking")
     if job.cancel:
         raise S.Cancelled()
     if proc.returncode != 0:
@@ -1386,6 +1398,9 @@ def grade(score):
     return "D"
 
 
+SCORES_LOCK = threading.Lock()
+
+
 def post_karaoke_score(body):
     sid = body.get("song") or ""
     d, meta = song(sid)
@@ -1421,10 +1436,11 @@ def post_karaoke_score(body):
         if isinstance(v, (int, float)) or (isinstance(v, str) and len(v) <= 80):
             sess[key] = v
     hp = os.path.join(share_dir(sid), "karaoke_scores.json")
-    h = S.read_json(hp, []) or []
-    h.append(sess)
-    h = h[-200:]
-    S.write_json(hp, h)
+    with SCORES_LOCK:
+        h = S.read_json(hp, []) or []
+        h.append(sess)
+        h = h[-200:]
+        S.write_json(hp, h)
     better = sum(1 for x in h if (x.get("score") or 0) > score)
     return {"ok": True, "song": sid, "session": sess, "rank": better + 1, "sessions": len(h),
             "best": max(x.get("score") or 0 for x in h)}

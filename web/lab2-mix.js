@@ -139,7 +139,7 @@ async function refLoad() {
   const id = m.id, r = REF.ref; REF.loading = true; REF.err = null; refRender();
   try { REF.data = await mpGet("refCurves", { song: id, reference: r, strength: REF.amount / 100, width: REF.parts.includes("width") ? 1 : 0 }); } catch (e) { REF.data = null; REF.err = e.message; }
   REF.loading = false;
-  if (!S.cur || S.cur.id !== id || REF.ref !== r) { REF.data = null; REF.id = null; return refRender(); }
+  if (!S.cur || S.cur.id !== id || REF.ref !== r) { REF.data = null; REF.err = null; REF.id = null; return refRender(); }
   REF.id = id + "|" + r; refRender();
 }
 function refRender() {
@@ -148,7 +148,7 @@ function refRender() {
   if (!m || !m.has_audio) { card.innerHTML = card2("Reference match", "", "compare") + `<p class="muted small">Select a song with audio.</p>`; return; }
   if (why) { card.innerHTML = card2("Reference match", "sound like a song you love", "compare") + offBody("Pick a reference track. See its tone curve against yours, then match tone, loudness and stereo width to it.", why, ["mixpro"]); return; }
   if (!REF.ref || !songById(REF.ref)) { REF.ref = refDefault(); REF.data = null; REF.err = null; }      // none yet, or the saved one was deleted
-  if (REF.ref && REF.id !== m.id + "|" + REF.ref && !REF.loading && !REF.err) { REF.id = m.id + "|" + REF.ref; setTimeout(refLoad); }
+  if (REF.ref && REF.id !== m.id + "|" + REF.ref && !REF.loading) { REF.id = m.id + "|" + REF.ref; REF.data = null; REF.err = null; setTimeout(refLoad); }
   const d = refNorm(REF.data), ref = songById(REF.ref);
   const lf = d && d.lufs, wd = d && d.width;
   const pair = (l, o, u) => { if (!isObj(o)) return ""; const a = pickNum(o, "song", "before", "mix"), b = pickNum(o, "reference", "ref", "target"), c = pickNum(o, "after", "matched"); return isNum(a) || isNum(b) ? `<div class="rm-num"><i>${l}</i><b class="mono">${fmtVal(a)}${u}</b><span class="ms">arrow_forward</span><b class="mono acc">${isNum(c) ? fmtVal(c) + u : "—"}</b><small>ref ${fmtVal(b)}${u}</small></div>` : ""; };
@@ -216,7 +216,7 @@ function stereoRender() {
   if (!m || !m.has_audio) { card.innerHTML = card2("Stereo & mono check", "", "surround_sound") + `<p class="muted small">Select a song with audio.</p>`; return; }
   const why = x2Why("stereo");
   if (why) { card.innerHTML = card2("Stereo & mono check", "phone speakers, clubs, radio", "surround_sound") + offBody("See where the left and right channels fight each other, how wide each band is, and how much is lost when the song plays in mono; then fix it (mono bass, width).", why); return; }
-  if (STE.id !== m.id && !STE.loading) setTimeout(stereoLoad);
+  if (STE.id !== m.id && !STE.loading) { Object.assign(STE, { id: m.id, data: null, err: null }); setTimeout(stereoLoad); }
   const d = steNorm(STE.data);
   const ICON = { bad: "cancel", warn: "warning", info: "info", ok: "check_circle" };
   card.innerHTML = `<div class="label-row"><b><span class="ms ic">surround_sound</span>Stereo &amp; mono check</b><span class="hint">${d && isNum(d.mean) ? "correlation " + d.mean.toFixed(2) : ""}</span></div>
@@ -268,7 +268,7 @@ function restoreRender() {
   const lr = m && labResult(m), res = lr && lr.kind === x2Kind("restore") ? lr.result : null;
   card.innerHTML = `<div class="label-row"><b><span class="ms ic">auto_fix_high</span>Restore</b><span class="hint">clean codec artefacts, bring back smeared highs</span></div>
     ${!m || !m.has_audio ? `<p class="muted small">Select a song with audio.</p>` : why ? offBody("Generated and compressed audio can sound swirly or smeared at the top. Restore rebuilds the damaged detail with a restoration model and keeps the mix as it is.", why, ["mixpro"]) : `
-    <div class="stack">How much<div class="seg small" id="rsAmt" role="radiogroup">${[["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]].map(([v, l]) => `<button data-v="${v}" class="${RST.amount === v ? "on" : ""}" role="radio" aria-checked="${RST.amount === v}">${l}</button>`).join("")}</div></div>
+    <div class="stack">How much<div class="seg small" id="rsAmt" role="radiogroup" aria-label="How much to restore">${[["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]].map(([v, l]) => `<button data-v="${v}" class="${RST.amount === v ? "on" : ""}" role="radio" aria-checked="${RST.amount === v}">${l}</button>`).join("")}</div></div>
     ${res ? `<div class="muted small">This version was restored. ${resultPairs(res).slice(0, 3).map(([l, a, b]) => `${esc(l)} ${fmtVal(a)} → ${fmtVal(b)}`).join(" · ")}</div>` : ""}
     <div class="lab-go"><button class="btn filled small" id="rsGo" ${labAct(null, x2Kind("restore"))}><span class="ms">auto_fix_high</span>Restore</button><span class="muted">New version · takes a few minutes.</span></div>`}
     ${m ? labStrip(x2Kind("restore"), m.id) : ""}`;

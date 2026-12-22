@@ -2,7 +2,9 @@
 # Stop OffBeat and any song still rendering.
 cd "$(dirname "$0")"
 PIDFILE=".studio.pid"
-if [[ -f $PIDFILE ]] && kill -0 "$(cat $PIDFILE)" 2>/dev/null; then
+# the saved pid counts only while it is still our server: after a reboot another program can own that number
+running() { [[ -f $PIDFILE ]] && ps -p "$(cat $PIDFILE)" -o command= 2>/dev/null | grep -q "songstudio.py"; }
+if running; then
   kill "$(cat $PIDFILE)"            # songstudio.py stops its running audiocpp_cli on SIGTERM
   for i in {1..10}; do kill -0 "$(cat $PIDFILE)" 2>/dev/null || break; sleep 0.5; done
   kill -0 "$(cat $PIDFILE)" 2>/dev/null && kill -9 "$(cat $PIDFILE)"

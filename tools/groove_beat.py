@@ -13,6 +13,7 @@ import argparse, json, os, shutil, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import songstudio  # noqa: E402,F401  (hands its score timing to the lab modules)
 from lab import kits  # noqa: E402
 
 step_pos, root_hz, build = kits.step_pos, kits.root_hz, kits.build_groove       # old names, still importable

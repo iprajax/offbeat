@@ -3,6 +3,7 @@
 //   shots   — layout screenshots at 1600×1000, 1280×800 and 960×720 + interaction checks (no renders)
 //   flows   — master, stems, check, score-check, export, bundle on a song without stems/masters (5–60 s jobs)
 //   create  — one 30 s YuE2 song and one 20 s ACE-Step draft through the Create tab (real renders)
+//   flash   — the ACE Flash controls in Create, Score and Cover (nothing is rendered; submissions are captured)
 //   emotion — the 3D Emotion view on an analysed song: render, orb follows playback, click-to-seek, 2D panel, compare, fullscreen
 //   lab     — the Lab panels against the live plug-in modules (Groove, Vocal, Emotion → Arc / Understand, Genre atlas,
 //             Create arc planner, Mix finish cards, Release pack, second cover engine, Versions A/B). Cheap actions only;
@@ -109,7 +110,8 @@ async function main() {
     check("current lyric highlighted", await ev("!!document.querySelector('#lyrLane .ll.cur') && !!document.querySelector('#karaoke .kl.cur')"), await ev("(document.querySelector('#karaoke .kl.cur')||{}).textContent"));
     await ev("audio.pause()");
     // region drag
-    await drag("#waveLane", 0.32, 0.47); await sleep(300);
+    const edge = await ev("(() => { const d = audio.duration || S.cur.duration, t = [...S.cur.sections.map(s => s.t), ...(S.qc.lines || []).map(l => l.t)].find(x => x > d * .2 && x < d * .9); return t ? t / d : .32; })()");
+    await drag("#waveLane", edge + 0.003, Math.min(0.99, edge + 0.15)); await sleep(300);
     check("region selected by drag", await ev("!!S.region && S.region[1] - S.region[0] > 3"), await ev("JSON.stringify(S.region && S.region.map(x => +x.toFixed(2)))"));
     check("region snapped to a boundary", await ev("S.region && [...S.cur.sections.map(s=>s.t), ...(S.qc.lines||[]).map(l=>l.t)].some(t => Math.abs(t - S.region[0]) < 0.01 || Math.abs(t - S.region[1]) < 0.01)"));
     check("replace/repaint enabled", await ev("!document.getElementById('rReplace').disabled && !document.getElementById('rRepaint').disabled"));
@@ -284,6 +286,45 @@ async function main() {
     check("ACE-Step 20 s draft", j.status === "done", `${j.status} in ${Math.round((Date.now() - t0) / 1000)} s · result ${JSON.stringify(j.result)} ${j.error || ""}`);
     if (j.status === "done") { await ev(`selectSong('${j.result.song}')`); await sleep(2500); console.log("ace song:", await ev("JSON.stringify({title:S.cur.title, dur:S.cur.duration, engine:S.cur.engine, language:S.cur.language, bpm:S.cur.bpm})")); await shot("42_ace_created"); }
     await click("#engineSeg button[data-v=yue2]");
+  }
+
+  if (scenario === "flash") {
+    check("fonts come from this server", await ev("performance.getEntriesByType('resource').every(r => r.name.startsWith(location.origin))"),
+      await ev("performance.getEntriesByType('resource').filter(r => !r.name.startsWith(location.origin)).map(r => r.name).join(' ') || 'no outside requests'"));
+    check("icons drawn as icons", await ev("document.fonts.check('20px \"Material Symbols Rounded\"') && document.querySelector('#helpBtn .ms').offsetWidth < 30"));
+    // capture what would be sent instead of rendering it
+    await ev("window.sent = []; window.realPost = post; window.submit = async (kind, p, label, takes) => { sent.push({ kind, p, label, takes }); }; true");
+    await ev("$('#style').value = 'warm indie pop, female vocal, 104 BPM'; $('#lyrics').value = '[Verse]\\nhello again\\n[Chorus]\\ncarry me home'; $('#style').dispatchEvent(new Event('input')); $('#lyrics').dispatchEvent(new Event('input')); true");
+    const vis = sel => ev(`(e => !!e && e.offsetParent !== null)(document.querySelector('${sel}'))`);
+    for (const eng of ["yue2", "ace", "flash"]) {
+      if (await ev(`$('#engineSeg button[data-v=${eng}]').disabled`)) { skip(`${eng} controls`, "model not downloaded"); continue; }
+      await click(`#engineSeg button[data-v=${eng}]`); await sleep(200);
+      const want = { yue2: ["#lenSeg", "#qualSeg", "#cotSeg", "#planBtn"], ace: ["#aceDur", "#refDrop", "#aceNeg"], flash: ["#aceDur", "#depthSeg", "#cotSeg", "#planBtn"] };
+      const hide = { yue2: ["#aceDur", "#refDrop", "#depthSeg"], ace: ["#lenSeg", "#cotSeg", "#depthSeg", "#planBtn"], flash: ["#lenSeg", "#qualSeg", "#refDrop", "#aceNeg", "#cotSeg [data-v=melody]"] };
+      const bad = []; for (const q of want[eng]) if (!await vis(q)) bad.push("missing " + q); for (const q of hide[eng]) if (await vis(q)) bad.push("stray " + q);
+      check(`${eng}: only its own controls`, !bad.length, bad.join(", ") || await ev("$('#estimate').textContent"));
+      check(`${eng}: ACE Music credit in view`, await vis(".dock .credit") && await ev("(r => r.right <= innerWidth && r.bottom <= innerHeight && r.width > 40)($('.dock .credit').getBoundingClientRect())"));
+      await shot("flash_create_" + eng);
+    }
+    if (await ev("store.engine === 'flash'")) {
+      check("duration goes to 10 minutes", await ev("$('#aceDur').max === '600'"));
+      await click("#createBtn"); await click("#planBtn");
+      const [song, plan] = JSON.parse(await ev("JSON.stringify(sent)"));
+      check("Create sends a Flash song", song && song.kind === "flash" && song.p.score === true && song.p.loop_depth === 2, JSON.stringify(song && song.p));
+      check("Score first asks for the score only", plan && plan.kind === "flash" && plan.p.score_only === true && plan.takes === 1);
+      await ev("$('#lyrics').value = '[Verse]\\n' + 'la la la la\\n'.repeat(420); $('#lyrics').dispatchEvent(new Event('input')); true");
+      check("too much text is flagged", await ev("$('#lyricsHint').classList.contains('bad')"), await ev("$('#lyricsHint').textContent"));
+      await ev("$('#lyrics').value = '[Verse]\\nhello again'; $('#lyrics').dispatchEvent(new Event('input')); loadScore('X:1\\nM:4/4\\nL:1/16\\nQ:1/4=120\\nK:C\\n% verse\\nV: Vocal\\nc16|c16|', null); true");
+      await click("#renderScoreBtn");
+      const r = JSON.parse(await ev("JSON.stringify(sent.pop())"));
+      check("rendering a score keeps the chosen engine", r.kind === "flash" && r.p.abc.includes("c16|"), r.kind);
+      await click(".tab[data-tab=cover]");
+      await ev("$('#coverAbc').value = $('#abc').value; $('#coverStyle').value = 'jazz funk'; $('#coverResults').hidden = false; updateCoverBtn(); true");
+      await click("#coverEngSeg button[data-v=flash]"); await click("#coverBtn"); await shot("flash_cover");
+      const cv = JSON.parse(await ev("JSON.stringify(sent.pop())"));
+      check("a Flash cover follows the transcribed melody", cv.kind === "flash" && cv.p.mode === "cover" && cv.p.abc.includes("c16|") && cv.p.max_seconds >= 10, `${cv.kind}, ${cv.p.max_seconds} s`);
+      await click("#coverEngSeg button[data-v=yue2]");
+    }
   }
 
   if (scenario === "emotion") {
@@ -597,7 +638,7 @@ async function main() {
   }
   if (scenario === "lab") {
     // songs are picked from the library as it is now (kept favourites first); a missing kind is skipped, not failed
-    const aud = s => s.has_audio && s.kind !== "reference", T = { kits: pick(aud, ["20261203-223845-bf57"]), vocal: pick(s => s.has_audio && s.has_stems, ["20261203-232322-a9be"]), listen: pick(aud, MAIN_PREFS), arc: pick(s => s.has_audio && s.emotion, ["20261203-232322-a9be"]) || pick(aud) };
+    const aud = s => s.has_audio && s.kind !== "reference", T = { kits: pick(aud, ["20261203-223845-bf57"]), vocal: pick(s => s.has_audio && s.has_stems, ["20261203-232322-a9be"]), listen: pick(s => aud(s) && s.has_analysis, MAIN_PREFS) || pick(aud, MAIN_PREFS), arc: pick(s => s.has_audio && s.emotion, ["20261203-232322-a9be"]) || pick(aud) };
     // release refuses a title that names a model: use a cleanly titled song there
     T.rel = pick(s => aud(s) && !/yue|ace-?step/i.test(s.title), ["20261202-212518-7548"]) || T.arc;
     console.log("lab songs:", JSON.stringify(T));
@@ -831,7 +872,7 @@ async function main() {
       const back = await ev(`fetch('/api/x/release/preview?song=${T.rel}').then(r => r.json()).then(d => (d.meta || {}).title || '')`);
       check("release: song details save (metadata) and read back", (await ev("window.__saved")) > 0 && back === t0, `title “${back}”`);
       await ev("document.querySelectorAll('#relPack details').forEach(d => d.open = true)");
-      if (await ev("labHas('release', 'post', 'cover')")) { await click("#rcGo"); await waitFor("!REL.coverBusy", 30000, "cover art"); check("release: cover art preview", await ev("!!document.querySelector('.rp-art img') && document.querySelector('.rp-art img').complete"), await ev("JSON.stringify(REL.cover || REL.coverErr)")); }
+      if (await ev("labHas('release', 'post', 'cover')")) { await click("#rcGo"); await waitFor("!REL.coverBusy && (REL.coverErr || (i => i && i.complete && i.naturalWidth)(document.querySelector('.rp-art img')))", 30000, "cover art"); check("release: cover art preview", await ev("!!document.querySelector('.rp-art img') && document.querySelector('.rp-art img').complete"), await ev("JSON.stringify(REL.cover || REL.coverErr)")); }
       check("release: synced lyrics preview", (await count("#rpLrc button")) >= 1 || /take check/.test(await txt("#relPack details[data-k=lrc]")), `${await count("#rpLrc button")} lines`);
       check("release: platforms and build", (await count("#rpPlats input")) >= 2 && await vis("#rpGo"), `${await count("#rpPlats input")} platforms · first: ${await txt("#rpPlats label")}`);
       await ev("document.querySelector('#pane-release').scrollTop = 0"); await shot("lab_release" + sfx);

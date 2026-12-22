@@ -5,6 +5,7 @@ Instead: tone chain -> static gain -> 4x-oversampled alimiter (true-peak safe) -
 Measured locally: every preset lands within 0.2 LU of target at about -1.2 dBTP.
 """
 import json, math, os, re, shutil, subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 FFPROBE = shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
@@ -55,6 +56,17 @@ def duration(path):
         return 0.0
 
 
+def uv_python(uv, *packages):
+    """Command for a Python with these packages. Offline once uv has them: it otherwise asks PyPI again on a later run
+    and stops when there is no (trusted) network."""
+    tail = ["--python", "3.12"] + [a for p in packages for a in ("--with", p)] + ["python"]
+    try:
+        cached = subprocess.run([uv, "run", "-q", "--offline"] + tail + ["-c", ""], capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        cached = False
+    return [uv, "run", "-q"] + (["--offline"] if cached else []) + tail
+
+
 def loudness(path, chain=None):
     """Integrated LUFS, LRA, true peak via ebur128 (optionally after a filter chain)."""
     af = (chain + "," if chain else "") + "ebur128=peak=true:framelog=quiet"
@@ -73,7 +85,9 @@ def stats(path):
     def g(key):
         m = re.search(r"%s:\s+(-?[\d.]+|-inf)" % re.escape(key), err)
         return None if (not m or m.group(1) == "-inf") else float(m.group(1))
-    return {"peak": g("Peak level dB"), "rms": g("RMS level dB"), "clips": g("Number of clipped samples") or 0,
+    peak, count = g("Peak level dB"), g("Peak count") or 0
+    # full scale reached again and again is digital clipping; a clean peak touches the top once or twice
+    return {"peak": peak, "rms": g("RMS level dB"), "clips": count if peak is not None and peak >= -0.01 and count > 4 else 0,
             "flat": g("Flat factor")}
 
 
@@ -86,28 +100,48 @@ def correlation(path):
     return round(sum(vals) / len(vals), 3), round(min(vals), 3)
 
 
+def band_level(path, lo, hi):
+    af = "highpass=f=%d:p=2,highpass=f=%d:p=2,lowpass=f=%d:p=2,lowpass=f=%d:p=2,astats=measure_perchannel=none" % (
+        lo, lo, hi, hi)
+    err = _run(["-i", path, "-af", af, "-f", "null", "-"]).stderr
+    m = re.search(r"RMS level dB:\s+(-?[\d.]+|-inf)", err)
+    return None if (not m or m.group(1) == "-inf") else round(float(m.group(1)), 1)
+
+
 def bands(path):
-    out = []
-    for lo, hi in BANDS:
-        af = "highpass=f=%d:p=2,highpass=f=%d:p=2,lowpass=f=%d:p=2,lowpass=f=%d:p=2,astats=measure_perchannel=none" % (
-            lo, lo, hi, hi)
-        err = _run(["-i", path, "-af", af, "-f", "null", "-"]).stderr
-        m = re.search(r"RMS level dB:\s+(-?[\d.]+|-inf)", err)
-        out.append(None if (not m or m.group(1) == "-inf") else round(float(m.group(1)), 1))
-    return out
+    with ThreadPoolExecutor(len(BANDS)) as pool:
+        return list(pool.map(lambda b: band_level(path, *b), BANDS))
+
+
+def split_chunks(src, folder, seconds=10, shortest=0):
+    """Cut a file into <folder>/<start second>.wav pieces in one ffmpeg pass; drops a last piece under `shortest` s."""
+    os.makedirs(folder, exist_ok=True)
+    r = _run(["-y", "-i", src, "-f", "segment", "-segment_time", str(seconds), "-c:a", "pcm_s16le",
+              os.path.join(folder, "part%05d.wav")])
+    if r.returncode != 0:
+        raise RuntimeError("could not split the audio: " + r.stderr[-300:])
+    for name in sorted(f for f in os.listdir(folder) if f.startswith("part")):
+        part, start = os.path.join(folder, name), int(name[4:9]) * seconds
+        if start and duration(part) < shortest:
+            os.remove(part)
+        else:
+            os.replace(part, os.path.join(folder, "%05d.wav" % start))
+    return folder
 
 
 def analyze(path, full=True):
     """Meters for the UI: LUFS-I, LRA, true peak, PLR, sample peak, clipped samples, correlation, band balance."""
-    m = loudness(path)
-    s = stats(path)
+    with ThreadPoolExecutor(4) as pool:          # each meter is its own ffmpeg pass over the file
+        jobs = [pool.submit(f, path) for f in ((loudness, stats, correlation, bands) if full else (loudness, stats))]
+        m, s = jobs[0].result(), jobs[1].result()
+        (corr, levels) = (jobs[2].result(), jobs[3].result()) if full else (None, None)
     res = {"lufs": m["i"], "lra": m["lra"], "true_peak": m["tp"], "sample_peak": s["peak"], "rms": s["rms"],
            "clipped": int(s["clips"] or 0), "duration": round(duration(path), 2)}
     if m["i"] is not None and m["tp"] is not None:
         res["plr"] = round(m["tp"] - m["i"], 1)
     if full:
-        res["corr_mean"], res["corr_min"] = correlation(path)
-        res["bands"] = bands(path)
+        res["corr_mean"], res["corr_min"] = corr
+        res["bands"] = levels
         res["band_names"] = BAND_NAMES
         b = res["bands"]
         if b[3] is not None and b[5] is not None:
@@ -149,7 +183,7 @@ def master(src, out, preset="streaming", target=None, moves=(), monobass=False, 
         if TONE_MOVES.get(mv):
             chain += "," + TONE_MOVES[mv]
     pre = loudness(src, chain)
-    if pre["i"] is None:
+    if pre["i"] is None or pre["i"] <= -70:          # -70 LUFS is the meter's floor
         raise RuntimeError("the source is silent")
     gain = target - pre["i"]
     passes = []
@@ -245,17 +279,16 @@ def peaks(path, n=1600):
 
 def section_levels(path, cuts, total):
     """RMS dB of a (vocal) track per time window [(start, end)] — used for 'is anything sung here?'."""
-    out = []
-    for a, b in cuts:
-        b = min(b, total)
+    def level(cut):
+        a, b = cut[0], min(cut[1], total)
         if b - a < 0.5:
-            out.append(None)
-            continue
+            return None
         err = _run(["-ss", "%.2f" % a, "-t", "%.2f" % (b - a), "-i", path, "-af", "astats=measure_perchannel=none",
                     "-f", "null", "-"]).stderr
         m = re.search(r"RMS level dB:\s+(-?[\d.]+|-inf)", err)
-        out.append(-120.0 if (not m or m.group(1) == "-inf") else round(float(m.group(1)), 1))
-    return out
+        return -120.0 if (not m or m.group(1) == "-inf") else round(float(m.group(1)), 1)
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(level, cuts))
 
 
 def silences(path, noise_db=-45, min_len=2.5):

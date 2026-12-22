@@ -2,7 +2,9 @@
 numerals, borrowed chords and cadences, MIDI export, an instrument timeline from the audio tagger, and "sounds like"
 library search with near-duplicate warnings and a library map. Contract: docs/LAB2.md "### insight"; how-to and
 measured numbers: docs/lab/insight.md. Numeric work: tools/insight_features.py (numpy, run through uv)."""
-import json, math, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, wave
+import functools, json, math, operator, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, wave
+
+from audiolab import uv_python
 
 S = None
 
@@ -10,7 +12,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "insight_features.py")
 FEATURES_VERSION = 4                        # tools/insight_features.py VERSION
 VECTOR_VERSION = 2
-LEAD_S = 1.4                                # the audio runs this far ahead of a YuE2 written score
 PPQ = 480
 NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
 SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -114,7 +115,7 @@ def _lock(sid):
 
 
 def _write_json(path, obj):
-    tmp = path + ".tmp%d" % os.getpid()
+    tmp = "%s.tmp%d.%d" % (path, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)
@@ -131,19 +132,20 @@ def fmt_t(t):
 # ---- the written score ----------------------------------------------------------------------------------------------
 
 def has_own_score(d, meta=None):
-    """A YuE2 song's own score.abc (what the model was told to play), not a transcription."""
+    """The song's own score.abc (what the music model was told to play), not a transcription."""
     meta = meta if meta is not None else _meta(d)
-    return os.path.exists(os.path.join(d, "score.abc")) and (meta.get("engine") or "yue2") == "yue2"
+    return os.path.exists(os.path.join(d, "score.abc")) and (meta.get("engine") or "yue2") in ("yue2", "ace_music")
 
 
 def score_source(d, meta=None):
     """-> (abc text, kind 'score'|'transcribed'|None, lead seconds)."""
     meta = meta if meta is not None else _meta(d)
     if has_own_score(d, meta):
-        return open(os.path.join(d, "score.abc"), encoding="utf-8", errors="replace").read(), "score", LEAD_S
+        abc = S.read_text(os.path.join(d, "score.abc"))
+        return abc, "score", S.song_lead(meta, abc)
     t = os.path.join(d, "analysis", "score.abc")
     if os.path.exists(t):
-        return open(t, encoding="utf-8", errors="replace").read(), "transcribed", 0.0
+        return S.read_text(t), "transcribed", 0.0
     return "", None, 0.0
 
 
@@ -457,8 +459,7 @@ def parse_key(k):
         return None
     tonic = PC[m.group(1).upper() + m.group(2)]
     rest = m.group(3).strip().lower()
-    minor = rest.startswith("m") and not rest.startswith("maj") or rest.startswith("min") or rest.startswith("aeo")
-    return tonic, "minor" if minor else "major"
+    return tonic, "minor" if re.match("m(?!aj|ix)|aeo|dor|phr|loc", rest) else "major"      # by the mode's third
 
 
 def key_name(tonic, mode):
@@ -726,30 +727,33 @@ def run_tool(args, job=None, on_line=None, timeout=1800):
     uv = uv_bin()
     if not os.path.exists(uv):
         raise RuntimeError("uv is not installed (brew install uv)")
-    cmd = [uv, "run", "--quiet", "--python", "3.12", "--with", "numpy", "python", TOOL] + args
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT,
-                            start_new_session=True)
-    if job is not None:
-        job.proc = proc
-    out = []
-    t0 = time.time()
-    for line in proc.stdout:
-        out.append(line)
-        if on_line:
-            on_line(line)
-        if job is not None and job.cancel:
-            proc.kill()
-            break
-        if time.time() - t0 > timeout:
-            proc.kill()
-            break
-    err = proc.stderr.read()
-    proc.wait()
-    if job is not None:
-        job.proc = None
-        if job.cancel:
-            raise S.Cancelled()
+    cmd = uv_python(uv, "numpy") + [TOOL] + args
+    out, t0 = [], time.time()
+    with tempfile.TemporaryFile() as log, \
+            subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, cwd=ROOT, start_new_session=True) as proc:
+        late = threading.Timer(timeout, S.stop_process, [proc])
+        late.start()
+        try:
+            if job is not None:
+                job.proc = proc
+                if job.cancel:
+                    S.stop_process(proc)
+            for line in proc.stdout:
+                out.append(line)
+                if on_line:
+                    on_line(line)
+            proc.wait()
+        finally:
+            late.cancel()
+            if job is not None:
+                job.proc = None
+        log.seek(0)
+        err = log.read().decode("utf-8", "replace")
+    if job is not None and job.cancel:
+        raise S.Cancelled()
     if proc.returncode != 0:
+        if time.time() - t0 >= timeout:
+            raise RuntimeError("the insight tool did not finish in %d s" % timeout)
         raise RuntimeError("insight tool failed: " + (err or "".join(out))[-800:])
     return "".join(out)
 
@@ -765,12 +769,12 @@ def ensure_features(sid, fresh=False, job=None):
             sp = os.path.join(tmpd, "spec.json")
             final = spec["out"]
             spec["out"] = os.path.join(tmpd, "features.json")
-            json.dump({"songs": [spec]}, open(sp, "w"))
+            _write_json(sp, {"songs": [spec]})
             res = run_tool(["analyze", sp], job=job)
             line = json.loads(res.strip().splitlines()[-1]) if res.strip() else {}
             if not line.get("ok"):
                 raise RuntimeError("feature extraction failed: %s" % line.get("error"))
-            os.replace(spec["out"], final)
+            shutil.move(spec["out"], final)                  # the library may be on another disk
         finally:
             shutil.rmtree(tmpd, ignore_errors=True)
         f = S.read_json(final, None)
@@ -973,7 +977,8 @@ def write_smf(path, tracks, qpm, ts=(4, 4)):
 
 def read_smf(path):
     """Minimal SMF reader (for checking our own files): {format, ppq, tempo_bpm, tracks: [{name, notes, channels}]}."""
-    data = open(path, "rb").read()
+    with open(path, "rb") as fh:
+        data = fh.read()
     if data[:4] != b"MThd":
         raise ValueError("not a MIDI file")
     _, fmt, ntrk, ppq = struct.unpack(">IHHH", data[4:14])
@@ -1150,10 +1155,10 @@ def midi_export(sid, align="audio", want=None):
     if not tracks:
         raise ValueError("nothing to export: no score, chords or drum grid")
     path = os.path.join(d, "insight.mid")
-    tmp = path + ".tmp"
+    tmp = "%s.tmp%d" % (path, threading.get_ident())
     write_smf(tmp, tracks, qpm, (h["meter"][0], h["meter"][1]))
+    chk = read_smf(tmp)
     os.replace(tmp, path)
-    chk = read_smf(path)
     counts = dict((t["name"], t["notes"]) for t in chk["tracks"][1:])
     ok = all(counts.get(t["name"]) == len(t["notes"]) for t in tracks) and \
         abs((chk["tempo_bpm"] or 0) - qpm) < 0.01 * qpm
@@ -1242,6 +1247,8 @@ def job_instruments(job):
     window = max(1.0, min(10.0, float(p.get("window") or 3.0)))
     hop = max(0.5, min(10.0, float(p.get("hop") or 2.0)))
     wav = os.path.join(d, "song.wav")
+    if not os.path.exists(wav):
+        raise ValueError("this song has no audio")
     dur = S.audiolab.duration(wav)
     stems_dir = os.path.join(d, "stems")
     want = p.get("sources") or ("mix+stems" if os.path.exists(os.path.join(stems_dir, "vocals.wav")) else "mix")
@@ -1271,7 +1278,8 @@ def job_instruments(job):
             S.run_cli(job, S.tool_args("ced", tagger_path(), "cls") + [
                 "--batch-audio-dir", wd, "--out-dir", os.path.join(tmpd, s + "-out"), "--batch-manifest-out", man,
                 "--request-option", "top_k=120"], "tag " + s, os.path.join(tmpd, "ced.log"))
-            m = json.load(open(man))
+            with open(man, encoding="utf-8") as fh:
+                m = json.load(fh)
             rows = {}
             for r in m.get("requests", []):
                 sc = (((r.get("custom_schema_output") or {}).get("data") or {}).get("scores")) or []
@@ -1287,10 +1295,10 @@ def job_instruments(job):
                 if os.path.exists(os.path.join(stems_dir, nm + ".wav")):
                     lw[nm] = os.path.join(stems_dir, nm + ".wav")
             spec = os.path.join(tmpd, "levels.json")
-            json.dump({"wavs": lw, "window": window, "hop": hop, "out": os.path.join(tmpd, "lv.json")}, open(spec, "w"))
+            _write_json(spec, {"wavs": lw, "window": window, "hop": hop, "out": os.path.join(tmpd, "lv.json")})
             try:
                 run_tool(["levels", spec], job=job)
-                lv = json.load(open(os.path.join(tmpd, "lv.json")))
+                lv = S.read_json(os.path.join(tmpd, "lv.json"), {})
             except RuntimeError as e:
                 S.log("insight: levels failed", str(e)[:200])
         doc = build_timeline(sid, times, per_source, lv, window, hop)
@@ -1630,18 +1638,17 @@ def reason(a, b, parts):
     return head or tail or "close overall"
 
 
-_fp_cache = {}
 DUP_FINGERPRINT = 0.95          # measured: same performance (master, remix, tune, partial redo) >= 0.953; unrelated <= 0.905
 
 
+@functools.lru_cache(maxsize=1000)
 def _fp_rows(fp):
-    k = (len(fp), fp[0] if fp else "", fp[-1] if fp else "", id(fp))
-    rows = _fp_cache.get(k)
-    if rows is None:
-        rows = [[int(c) for c in s] for s in fp]
-        if len(_fp_cache) > 500:
-            _fp_cache.clear()
-        _fp_cache[k] = rows
+    """Rows of a fingerprint (joined with spaces) as unit vectors."""
+    rows = []
+    for s in fp.split():
+        r = [int(c) for c in s]
+        n = math.sqrt(sum(x * x for x in r)) or 1.0
+        rows.append([x / n for x in r])
     return rows
 
 
@@ -1649,7 +1656,7 @@ def fingerprint_match(fa, fb, max_lag=10):
     """Best mean cosine of two 2-frames-a-second chroma fingerprints over lags of up to 5 s (0-1)."""
     if not fa or not fb:
         return 0.0
-    A, B = _fp_rows(fa), _fp_rows(fb)
+    A, B = _fp_rows(" ".join(fa)), _fp_rows(" ".join(fb))
     best = 0.0
     short = min(len(A), len(B))
     for lag in range(-max_lag, max_lag + 1):
@@ -1657,7 +1664,7 @@ def fingerprint_match(fa, fb, max_lag=10):
         for i in range(0, len(A), 2):
             j = i + lag
             if 0 <= j < len(B):
-                tot += cos(A[i], B[j])
+                tot += sum(map(operator.mul, A[i], B[j]))
                 n += 1
         if n * 2 >= 0.6 * short:
             best = max(best, tot / n)
@@ -1727,9 +1734,9 @@ def library_map():
         tmpd = tempfile.mkdtemp(prefix="insight-map-")
         try:
             src, dst = os.path.join(tmpd, "in.json"), os.path.join(tmpd, "out.json")
-            json.dump({"ids": ids, "X": X}, open(src, "w"))
+            _write_json(src, {"ids": ids, "X": X})
             run_tool(["map", src, dst])
-            r = json.load(open(dst))
+            r = S.read_json(dst, {})
             xy, ev = r["xy"], r["explained"]
         finally:
             shutil.rmtree(tmpd, ignore_errors=True)
@@ -1747,7 +1754,8 @@ def job_index(job):
     want = p.get("songs")
     if isinstance(want, str):
         want = [x.strip() for x in want.split(",") if x.strip()]
-    ids = want or sorted(x for x in os.listdir(S.SONGS) if os.path.exists(os.path.join(S.SONGS, x, "song.wav")))
+    ids = want or sorted(x for x in os.listdir(S.SONGS)
+                         if not x.startswith(".") and os.path.exists(os.path.join(S.SONGS, x, "song.wav")))
     fresh = _truthy(p.get("fresh"))
     todo = [sid for sid in ids if fresh or not features_fresh(sid)]
     job.tracker = S.Tracker(job, [["Indexing %d songs" % len(todo), 2 + 1.5 * len(todo), "__run_end__ index"],
@@ -1768,7 +1776,7 @@ def job_index(job):
                 sp["out"] = os.path.join(tmpd, sid + ".json")
                 specs.append(sp)
             spec = os.path.join(tmpd, "spec.json")
-            json.dump({"songs": specs}, open(spec, "w"))
+            _write_json(spec, {"songs": specs})
             done = [0]
 
             def on_line(line):
@@ -1781,7 +1789,7 @@ def job_index(job):
                 job.detail = "indexed %d/%d" % (done[0], len(specs))
                 job.progress = min(0.95, done[0] / float(max(1, len(specs))))
                 if r.get("ok") and sid:
-                    os.replace(r["out"], final)
+                    shutil.move(r["out"], final)
                 elif sid:
                     failed.append({"song": sid, "error": r.get("error")})
             run_tool(["analyze", spec], job=job, on_line=on_line, timeout=7200)

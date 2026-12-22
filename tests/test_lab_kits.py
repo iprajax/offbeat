@@ -1,6 +1,7 @@
 """Tests for lab/kits.py (stdlib unittest + ffmpeg; no model runs unless LAB_SLOW=1).
 Run: python3 -m unittest tests.test_lab_kits -v"""
-import array, json, math, os, random, shutil, subprocess, sys, tempfile, unittest
+import array, contextlib, io, json, math, os, random, runpy, shutil, subprocess, sys, tempfile, threading, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -238,6 +239,39 @@ class KitStore(Scratch):
             self.assertIsInstance(m["installed"], bool)
         self.assertEqual(sorted(kits.JOBS), ["candy", "groove", "kit", "layer"])
         self.assertEqual((sorted(kits.GET), sorted(kits.POST)), (["kits", "templates"], ["kit-delete"]))
+
+
+class FirstUse(Scratch):
+    def test_two_requests_can_make_the_synth_kit_at_once(self):
+        errors, got = [], []
+
+        def ask():
+            try:
+                got.append(kits.get_kits()["kits"][0]["slug"])
+            except Exception as e:
+                errors.append(repr(e))
+        for _ in range(4):
+            shutil.rmtree(os.path.join(kits.KITS, "synth"), ignore_errors=True)
+            ts = [threading.Thread(target=ask) for _ in range(3)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual((errors, got), ([], ["synth"] * 12))
+
+    def test_sections_and_chords_use_one_clock(self):
+        """A song sung from a score runs ahead of it: the chords must move by the same time as the stored sections."""
+        import songstudio as S
+        abc = ABC.replace('"Am"z16|"F"z16|', 'z16|"F"z16|', 1)          # a bar of rest: the audio starts at the first chord
+        d = os.path.join(kits.SONGS, "s")
+        os.makedirs(d)
+        with open(os.path.join(d, "score.abc"), "w") as f:
+            f.write(abc)
+        verse = S.score_sections(abc)[1]["t"]
+        self.assertEqual(verse, 2.0)
+        for engine in ("yue2", "ace_music", None):
+            tm = kits.song_timing(d, {"engine": engine})
+            self.assertIn(round(verse + tm["offset"], 1), [round(c[0], 1) for c in tm["chords"]], engine)
+            self.assertEqual(kits.song_timing(d, {"engine": engine, "lead": 1.7})["offset"], 1.7)      # measured on the take
+        self.assertEqual(kits.song_timing(d, {"engine": "ace_step"})["offset"], 0.0)
 
 
 class Templates(Scratch):
@@ -654,6 +688,26 @@ class Jobs(Scratch):
         self.assertFalse([f for f in os.listdir(os.path.join(kits.SONGS, self.sid)) if f.startswith(".groove")])
         self.assertTrue(os.path.exists(os.path.join(kits.SONGS, self.sid, "song.wav")))   # the parent is untouched
 
+    def test_import_mix_tool(self):
+        def tool(*args):
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["import_mix.py"] + list(args)), contextlib.redirect_stdout(out):
+                runpy.run_path(os.path.join(ROOT, "tools", "import_mix.py"), run_name="__main__")
+            return out.getvalue().strip()
+        self.S.update_meta(self.sid, {"masters": [{"file": "master-warm.wav"}], "rights_flags": ["cover"]})
+        d = os.path.join(kits.SONGS, tool(self.sid, os.path.join(kits.SONGS, self.sid, "song.wav"), "Beat swap", "made by hand"))
+        with open(os.path.join(d, "meta.json")) as f:
+            meta = json.load(f)
+        self.assertEqual((meta["title"], meta["parent"], meta["kind"], meta["note"]), ("Beat swap", self.sid, "remix", "made by hand"))
+        self.assertEqual((meta["has_stems"], meta["stems"], meta.get("masters")), (False, [], None))
+        self.assertIn("rights", meta)
+        for f in ("song.wav", "song.m4a", "score.abc", "peaks.json"):
+            self.assertTrue(os.path.exists(os.path.join(d, f)), f)
+        before = sorted(os.listdir(kits.SONGS))
+        with self.assertRaises(RuntimeError):
+            tool(self.sid, os.path.join(self.tmp, "nope.wav"), "x")
+        self.assertEqual(sorted(os.listdir(kits.SONGS)), before)                      # no empty song left behind
+
     def test_candy_job_with_computed_effects(self):
         job = self.S.Job("candy", {"song": self.sid, "source": "synth", "density": 1, "seed": 3})
         kits.job_candy(job)
@@ -698,6 +752,39 @@ class Jobs(Scratch):
         x = kits.read_f32(os.path.join(d, "song.wav"), sr=8000, af="bandpass=f=440:width_type=h:w=30")
         y = kits.read_f32(os.path.join(kits.SONGS, self.sid, "song.wav"), sr=8000, af="bandpass=f=440:width_type=h:w=30")
         self.assertAlmostEqual(len(x), len(y), delta=800)                            # same length as the parent
+
+    def test_groove_reads_only_this_songs_stems(self):
+        secret = os.path.join(kits.SONGS, "20260101-000000-othr")
+        os.makedirs(secret)
+        for name in (os.path.join(secret, "song.wav"), os.path.join(self.tmp, "analysis.json")):
+            open(name, "w").close()
+        for bad in ({"keep": ["vocals", "../../20260101-000000-othr/song"]}, {"keep": "../song"}, {"keep": ["cowbell"]},
+                    {"template": os.path.join(self.tmp, "analysis.json")}):
+            with mock.patch.object(kits, "build_groove", side_effect=AssertionError("started")), \
+                    self.assertRaises(ValueError, msg=str(bad)):
+                kits.job_groove(self.S.Job("groove", dict({"song": self.sid, "template": "song:ref"}, **bad)))
+
+    def test_layer_is_tuned_whatever_rate_the_model_writes(self):
+        def fake_generate(job, engine, prompt, seconds, out, seed, log_path, label, options=None, audio=None):
+            subprocess.run([audiolab.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*523.25*t)"
+                            "+0.2*sin(2*PI*783.99*t)':d=%g:s=44100" % seconds, "-ac", "2", out], check=True)
+        job = self.S.Job("layer", {"song": self.sid, "prompt": "pad", "start": 4, "end": 12, "engine": "music", "seed": 1})
+        with mock.patch.object(kits, "generate", fake_generate), mock.patch.object(kits, "need_engine", lambda e: kits.ENGINES[e]):
+            kits.job_layer(job)
+        t = job.result["layer"]["tuning"]
+        self.assertEqual(t["shift"], -3)
+        self.assertGreater(t["fit_after"], 0.6)                                      # C+G landed on the song's A+E
+
+    def test_work_folders_are_where_the_studio_sweeps(self):
+        seen = []
+
+        def stop(d, meta, tpl, kit, out, work, **k):
+            seen.append(work)
+            raise RuntimeError("stop here")
+        with mock.patch.object(kits, "build_groove", stop), self.assertRaises(RuntimeError):
+            kits.job_groove(self.S.Job("groove", {"song": self.sid, "template": "song:ref"}))
+        self.assertEqual((os.path.dirname(seen[0]), os.path.basename(seen[0])[:6]), (kits.SONGS, ".work-"))
+        self.assertFalse(os.path.exists(seen[0]))
 
     def test_bad_input_is_a_value_error(self):
         for kind, params in (("groove", {"song": self.sid, "template": "song:nope"}), ("groove", {"song": self.sid, "template": "song:ref", "kit": "nope"}),

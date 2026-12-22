@@ -7,7 +7,9 @@ Server side this is stdlib + ffmpeg. The two numeric helpers (tools/f0_track.py,
 through `uv run`. Every job works on the separated vocal stem and puts it back on the untouched instrumental stem
 (the two null against the mix at about -89 dB), so nothing but the vocal changes.
 """
-import math, os, re, shutil, statistics, subprocess, time
+import math, os, re, shutil, statistics, subprocess, threading, time
+
+from audiolab import uv_python
 
 S = None
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,6 +19,8 @@ VOICE_MODEL = os.path.join(ROOT, "models", "SoulX-Singer-SVC-GGUF", "soulx-singe
 HOP = 0.02                      # pitch contour: 50 frames per second
 CHUNK = 28.0                    # the note model's pitch stage slows down sharply past ~30 s per request
 CONSENT = "This is my voice, or I have permission to use it."
+NO_PITCH = "The pitch of this voice could not be measured. It is measured again when you use the voice."
+VOICE_LOCK = threading.Lock()
 HEADROOM = -4.0                 # both stems are pulled down before the sum, then the master restores the level
 FILES = {"voices": VOICES}
 
@@ -443,13 +447,18 @@ def np_tool(job, script, args, timeout=900):
     uv = uv_bin()
     if not uv:
         raise RuntimeError("uv is not installed (brew install uv): the pitch tools need it")
-    cmd = [uv, "run", "--python", "3.12", "--with", "numpy", "python", os.path.join(ROOT, "tools", script)] + list(args)
+    cmd = uv_python(uv, "numpy") + [os.path.join(ROOT, "tools", script)] + list(args)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             start_new_session=True)
     if job is not None:
         job.proc = proc
+        if job.cancel:
+            S.stop_process(proc)
     try:
         out = proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        S.stop_process(proc)
+        raise RuntimeError("%s timed out" % script)
     finally:
         if job is not None:
             job.proc = None
@@ -702,13 +711,6 @@ def tools_used(sid, *keys):
     return sorted(set((song_meta(sid).get("tools_used") or []) + ["mel_band_roformer"] + list(keys)))
 
 
-def patch_meta(sid, **kv):
-    path = os.path.join(S.song_dir(sid), "meta.json")
-    meta = S.read_json(path) or {}
-    meta.update(kv)
-    S.write_json(path, meta)
-
-
 # ------------------------------------------------------------------------------------------------ jobs
 
 def job_notes(job):
@@ -791,11 +793,12 @@ def job_tune(job):
     if verify == "full":
         # the same measurement as before, from scratch: separate the vocal from the new mix, read its notes again
         after = summary(vocal_notes(job, new))
-        patch_meta(new, has_stems=True)
+        S.update_meta(new, {"has_stems": True})
     job.result = {"song": new, "before": before, "after": after, "after_same_notes": summary(same), "verify": verify,
                   "notes_moved": st["notes"], "notes_left": st["too_far"], "mean_move_cents": st["mean_move_cents"],
                   "scale": scale, "key": doc.get("key"), "shifter": report}
-    patch_meta(new, vocal_edit=dict(song_meta(new).get("vocal_edit") or {}, before=before, after=after, verify=verify))
+    S.update_meta(new, lambda m: m.update(vocal_edit=dict(m.get("vocal_edit") or {}, before=before, after=after,
+                                                          verify=verify)))
 
 
 def measure_same_notes(job, doc, wav, tmp):
@@ -940,8 +943,8 @@ def job_clarity(job):
            "words_before": len((S.read_json(os.path.join(d, "words.json"), []) or [])),
            "words_after": len((S.read_json(os.path.join(S.song_dir(new), "words.json"), []) or []))}
     job.result = res
-    patch_meta(new, vocal_edit=dict(song_meta(new).get("vocal_edit") or {},
-                                    **{k: v for k, v in res.items() if k.endswith(("_before", "_after"))}))
+    S.update_meta(new, lambda m: m.update(vocal_edit=dict(
+        m.get("vocal_edit") or {}, **{k: v for k, v in res.items() if k.endswith(("_before", "_after"))})))
 
 
 def load_voice(slug):
@@ -1014,6 +1017,8 @@ def job_swap(job):
         src_mid = median_midi(src_hz)
         shift = p.get("pitch_shift", "auto")
         if shift in (None, "", "auto"):
+            if voice.get("median_midi") is None:          # the pitch tools failed when this voice was added
+                voice["median_midi"] = median_midi(track_pitch(job, os.path.join(vdir, "ref.wav"), tmp, "voice"))
             shift, auto = octave_shift(src_mid, voice.get("median_midi")), True
         else:
             try:
@@ -1063,7 +1068,7 @@ def job_swap(job):
         fix = ("adelay=%d:all=1" % int(-lag * 1000)) if lag <= -0.015 else (
             "atrim=start=%.3f,asetpts=PTS-STARTPTS" % lag if lag >= 0.015 else "anull")
         ff(["-y", "-i", conv48, "-i", voc, "-filter_complex",
-            "[0:a]%s,aformat=channel_layouts=stereo,volume=%.3f[c];"
+            "[0:a]%s,pan=stereo|c0=c0|c1=c0,volume=%.3f[c];"
             "[1:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[o1][o2];"
             "[o1]highpass=f=12000:p=2,highpass=f=12000:p=2,volume=%.3f[air];[o2]volume=%.3f[dry];"
             "[c][air][dry]amix=inputs=3:normalize=0,apad=whole_dur=%.3f,atrim=0:%.3f[out]"
@@ -1130,6 +1135,8 @@ def get_voices(params):
                    "dur": info.get("dur"), "created": info.get("created"), "notes": info.get("notes") or ""}
             if info.get("median_midi") is not None:
                 row["median_midi"] = info["median_midi"]
+            if info.get("pitch_error"):
+                row["warnings"] = [NO_PITCH]
             out.append(row)
     out.sort(key=lambda v: -(v["created"] or 0))
     return {"voices": out}
@@ -1137,6 +1144,11 @@ def get_voices(params):
 
 def voice_add(body):
     """Store a cleaned mono reference of a voice. Refuses without consent: `consent` must be JSON true."""
+    with VOICE_LOCK:
+        return _voice_add(body)
+
+
+def _voice_add(body):
     if body.get("consent") is not True:
         raise ValueError("Consent is required: tick “%s”" % CONSENT)
     name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()[:60]
@@ -1209,7 +1221,8 @@ def voice_add(body):
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
-    return {"voice": slug, "name": name, "dur": info["dur"], "median_midi": info.get("median_midi")}
+    return {"voice": slug, "name": name, "dur": info["dur"], "median_midi": info.get("median_midi"),
+            "warnings": [NO_PITCH] if info.get("pitch_error") else []}
 
 
 def voice_delete(body):

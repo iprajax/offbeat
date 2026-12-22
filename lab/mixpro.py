@@ -9,8 +9,12 @@ through `uv run`). Measurements are cached per song in outputs/mixpro/<song id>/
 so library songs are never written to; only the new versions these jobs make get files of their own.
 """
 import json, math, os, re, shutil, subprocess, threading, time
+from concurrent.futures import ThreadPoolExecutor
+
+from audiolab import uv_python
 
 S = None
+MEASURE_LOCK, MIXER_LOCK = threading.Lock(), threading.Lock()     # requests that need the same cached file share one run
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "outputs", "mixpro")
 FILES = {"mixpro": DATA}
@@ -54,13 +58,18 @@ def np_tool(job, args, timeout=900):
     uv = uv_bin()
     if not uv:
         raise RuntimeError("uv is not installed (brew install uv): the mix meters need it")
-    cmd = [uv, "run", "--python", "3.12", "--with", "numpy", "python", os.path.join(ROOT, "tools", "mixpro_dsp.py")]
+    cmd = uv_python(uv, "numpy") + [os.path.join(ROOT, "tools", "mixpro_dsp.py")]
     proc = subprocess.Popen(cmd + list(args), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", start_new_session=True)
     if job is not None:
         job.proc = proc
+        if job.cancel:
+            S.stop_process(proc)
     try:
         out = proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        S.stop_process(proc)
+        raise RuntimeError("the mix meter timed out")
     finally:
         if job is not None:
             job.proc = None
@@ -110,19 +119,25 @@ def _write_atomic(path, obj):
 
 def measure(path, cache=None, job=None):
     """tools/mixpro_dsp.py measure, cached in `cache` (a JSON path) against the file's size + mtime."""
-    key = _key(path)
-    if cache:
+    if not cache:
+        return _measure(path, os.path.join(DATA, "tmp.json"), job)
+    with MEASURE_LOCK:
+        key = _key(path)
         c = S.read_json(cache, None)
         if c and c.get("key") == key and c.get("v") == 1:
             return c["m"]
-    tmp = _unique((cache or os.path.join(DATA, "tmp.json")) + ".part")
+        m = _measure(path, cache, job)
+        _write_atomic(cache, {"v": 1, "key": key, "m": m, "created": time.time()})
+        return m
+
+
+def _measure(path, out, job):
+    tmp = _unique(out + ".part")
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
     np_tool(job, ["measure", path, tmp])
     with open(tmp) as f:
         m = json.load(f)
     os.remove(tmp)
-    if cache:
-        _write_atomic(cache, {"v": 1, "key": key, "m": m, "created": time.time()})
     return m
 
 
@@ -185,7 +200,7 @@ def _target(p, fallback):
 def _derive(job, sid, pm, wav, what, kind, note, extra_meta, tools=()):
     title = "%s · %s" % (pm.get("title") or "song", what)
     extra = {"tools_used": sorted(set((pm.get("tools_used") or []) + list(tools))),
-             "edits": [{"t": time.time(), "what": note}]}
+             "edits": [{"t": time.time(), "what": note}], "has_stems": False, "stems": []}
     extra.update(extra_meta)
     if job.params.get("project"):
         extra["project"] = job.params["project"]
@@ -218,8 +233,12 @@ def _step(job, marker):
 
 def _work(job):
     # not SONGS/.work-*: a studio restart sweeps those (it deleted a restore run's parts mid-job)
-    w = os.path.join(DATA, ".work", job.id)
+    root = os.path.join(DATA, ".work")
+    w = os.path.join(root, job.id)
     os.makedirs(w, exist_ok=True)
+    for n in os.listdir(root):          # float WAVs left by a studio that was killed mid-job
+        if time.time() - os.path.getmtime(os.path.join(root, n)) > 6 * 3600:
+            shutil.rmtree(os.path.join(root, n), ignore_errors=True)
     return w
 
 
@@ -322,20 +341,21 @@ def mixer_stems(sid, build=True):
         return None
     md = _mixer_dir(sid)
     key = _key(os.path.join(d, "stems", "stems.json"))
-    state = S.read_json(os.path.join(md, "state.json"), {}) or {}
     out = {n: have[n] for n in STEMS}
-    for name, extra in (("vocals", "bleed"), ("other", "residual")):
-        if extra not in have:
-            continue
-        merged = os.path.join(md, name + ".wav")
-        if build and (state.get("key") != key or not os.path.exists(merged)):
-            _ff(["-y", "-i", have[name], "-i", have[extra], "-filter_complex",
-                 "[0:a][1:a]amix=inputs=2:normalize=0:duration=longest[o]", "-map", "[o]", "-c:a", "pcm_f32le", merged],
-                "merging the %s stem" % name)
-        if os.path.exists(merged):
-            out[name] = merged
-    if build and state.get("key") != key:
-        S.write_json(os.path.join(md, "state.json"), {"key": key, "previews": False})
+    with MIXER_LOCK:
+        state = S.read_json(os.path.join(md, "state.json"), {}) or {}
+        for name, extra in (("vocals", "bleed"), ("other", "residual")):
+            if extra not in have:
+                continue
+            merged = os.path.join(md, name + ".wav")
+            if build and (state.get("key") != key or not os.path.exists(merged)):
+                _ff(["-y", "-i", have[name], "-i", have[extra], "-filter_complex",
+                     "[0:a][1:a]amix=inputs=2:normalize=0:duration=longest[o]", "-map", "[o]", "-c:a", "pcm_f32le", merged],
+                    "merging the %s stem" % name)
+            if os.path.exists(merged):
+                out[name] = merged
+        if build and state.get("key") != key:
+            S.write_json(os.path.join(md, "state.json"), {"key": key, "previews": False})
     return out
 
 
@@ -343,17 +363,22 @@ def build_previews(sid, files):
     """Small AAC copies for the browser mixer (one per stem; all share the same encoder delay, so they stay aligned)."""
     md = _mixer_dir(sid)
     sp = os.path.join(md, "state.json")
-    state = S.read_json(sp, {}) or {}
-    for n, f in files.items():
+
+    def encode(n):
         out = os.path.join(md, n + ".m4a")
-        if state.get("previews") and os.path.exists(out):
-            continue
-        r = subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "256000", f, out],
+        r = subprocess.run(["afconvert", "-f", "m4af", "-d", "aac", "-b", "256000", files[n], out],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
         if r.returncode != 0 or not os.path.exists(out):
-            _ff(["-y", "-i", f, "-c:a", "aac", "-b:a", "256k", out], "making the %s preview" % n)
-    state["previews"] = True
-    S.write_json(sp, state)
+            _ff(["-y", "-i", files[n], "-c:a", "aac", "-b:a", "256k", out], "making the %s preview" % n)
+    with MIXER_LOCK:
+        state = S.read_json(sp, {}) or {}
+        todo = [n for n in files if not (state.get("previews") and os.path.exists(os.path.join(md, n + ".m4a")))]
+        if not todo:
+            return
+        with ThreadPoolExecutor(len(todo)) as pool:
+            list(pool.map(encode, todo))
+        state["previews"] = True
+        S.write_json(sp, state)
 
 
 def _default_mix():
@@ -555,7 +580,7 @@ def _reference(p):
         return wav, meta.get("title") or ref, ref
     name = os.path.basename(up or ref)
     path = os.path.join(S.UPLOADS, name)
-    if name and os.path.exists(path):
+    if name and os.path.isfile(path):
         return path, name, None
     raise ValueError("reference must be a library song id or an uploaded file name")
 

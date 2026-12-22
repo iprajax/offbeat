@@ -170,8 +170,19 @@ def text_img(text, px, color, bold=True, shadow=True):
     return im, pad
 
 
+def shorten(text, px, width, bold=True):
+    """The text, cut with an ellipsis when it is wider than width at this size."""
+    f = font(text, px, bold)
+    if f.getlength(text) <= width:
+        return text
+    while text and f.getlength(text + "…") > width:
+        text = text[:-1].rstrip()
+    return text + "…"
+
+
 def fit_rows(text, px_max, width, min_px=24, max_rows=2):
-    """Largest size (down to min_px) at which the line fits in at most two rows -> (px, [row words lists])."""
+    """Largest size (down to min_px) at which the line fits in at most two rows -> (px, [row words lists]).
+    A single word wider than the row (lines written without spaces) goes smaller still."""
     words = text.split()
     px = px_max
     while True:
@@ -186,7 +197,7 @@ def fit_rows(text, px_max, width, min_px=24, max_rows=2):
                 cur.append(w)
         if cur:
             rows.append(cur)
-        if (len(rows) <= max_rows and all(f.getlength(" ".join(r)) <= width for r in rows)) or px <= min_px:
+        if (all(f.getlength(" ".join(r)) <= width for r in rows) and (len(rows) <= max_rows or px <= min_px)) or px <= 10:
             return px, rows
         px = int(px * 0.92)
 
@@ -250,7 +261,8 @@ class Line:
             xs = int(x0 - self.px * 0.12)
             if xe > xs:
                 box = (max(0, xs), max(0, y0), min(self.w, xe), min(self.h, y1))
-                im.paste(self.sung.crop(box), box[:2])
+                if box[0] < box[2]:
+                    im.paste(self.sung.crop(box), box[:2])
         return im
 
 
@@ -360,7 +372,7 @@ class Overlay:
             maxw = (L["cover"][2] if (L.get("cover") and L["align"] == "left") else self.W - 160)
             while px > 18 and font(text, px, bold).getlength(text) > maxw:
                 px -= 2
-            im, pad = text_img(text, px, col, bold)
+            im, pad = text_img(shorten(text, px, maxw, bold), px, col, bold)
             xx = x - pad if L["align"] == "left" else x - im.width / 2.0
             self.base.alpha_composite(im, (int(xx), int(y - pad)))
         if L.get("progress"):
@@ -372,12 +384,12 @@ class Overlay:
         self.card = None
         if spec.get("title_card") and title:
             x0, x1, cy = L["lyric"]
-            big, pad = text_img(title, min(int(L["cur_px"] * 1.25), 110), WHITE + (255,))
-            while big.width - 2 * pad > (x1 - x0) and big.height > 40:
-                big, pad = text_img(title, int(big.height * 0.8 / 1.9), WHITE + (255,))
-            self.card = [big]
+            px = min(int(L["cur_px"] * 1.25), 110)
+            while px > 24 and font(title, px).getlength(title) > x1 - x0:
+                px = int(px * 0.9)
+            self.card = [text_img(shorten(title, px, x1 - x0), px, WHITE + (255,))[0]]
             if artist:
-                self.card.append(text_img(artist, int(L["side_px"] * 1.0), self.accent + (255,), False)[0])
+                self.card.append(text_img(shorten(artist, L["side_px"], x1 - x0, False), L["side_px"], self.accent + (255,), False)[0])
 
     def cur_line(self, i):
         if i not in self._cur:

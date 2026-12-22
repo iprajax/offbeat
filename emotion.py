@@ -6,9 +6,11 @@ A transparent, rule-based model (not a trained classifier), built on well-replic
 All scales are absolute (fixed dB/rate ranges, not per-song min-max), so two songs can be compared on one map.
 Coordinates are in [-1, 1] on Russell's circumplex: x = valence (unpleasant..pleasant), y = arousal (calm..energetic).
 """
-import array, json, math, re, subprocess
+import array, json, math, os, re, subprocess
+from concurrent.futures import ThreadPoolExecutor
 
-FFMPEG = "/opt/homebrew/bin/ffmpeg"
+from audiolab import FFMPEG
+
 HOP = 1.0       # seconds between points
 WIN = 4.0       # analysis window (seconds)
 SR = 8000       # analysis sample rate (content to 4 kHz is enough for these proxies)
@@ -20,9 +22,11 @@ WORDS = [(0, "pleased"), (22, "happy"), (45, "excited"), (68, "energised"), (90,
 
 
 def _decode(path, af, sr=SR, channels=1):
-    raw = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-af", af, "-ac", str(channels), "-ar", str(sr),
-                          "-f", "f32le", "-"], capture_output=True).stdout
-    return array.array("f", raw)
+    r = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-af", af, "-ac", str(channels), "-ar", str(sr),
+                        "-f", "f32le", "-"], capture_output=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError("could not read %s: %s" % (os.path.basename(path), r.stderr.decode("utf-8", "replace").strip()[-300:]))
+    return array.array("f", r.stdout)
 
 
 def _block_rms(x, block):
@@ -53,20 +57,16 @@ def _n(v, lo, hi):
 
 def envelopes(path, stems=None):
     """Band envelopes (20 blocks/s) for the mix, a side channel and optional stems."""
-    bps, block = 20, SR // 20
-    env = {
-        "full": _block_rms(_decode(path, "pan=mono|c0=0.5*c0+0.5*c1"), block),
-        "low": _block_rms(_decode(path, "pan=mono|c0=0.5*c0+0.5*c1,lowpass=f=150,lowpass=f=150"), block),
-        "high": _block_rms(_decode(path, "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=2000,highpass=f=2000"), block),
-        "side": _block_rms(_decode(path, "pan=mono|c0=0.5*c0-0.5*c1"), block),
-    }
-    # onset flux at 100 Hz from the high-passed mix
-    x = _decode(path, "pan=mono|c0=0.5*c0+0.5*c1,highpass=f=120", sr=4000)
-    e = _block_rms(x, 40)
-    flux = [0.0] + [max(0.0, e[i] - e[i - 1]) for i in range(1, len(e))]
-    env["flux"] = flux
-    for name, f in (stems or {}).items():
-        env["stem:" + name] = _block_rms(_decode(f, "pan=mono|c0=0.5*c0+0.5*c1"), block)
+    bps, block, mid = 20, SR // 20, "pan=mono|c0=0.5*c0+0.5*c1"
+    want = {"full": (path, mid), "low": (path, mid + ",lowpass=f=150,lowpass=f=150"),
+            "high": (path, mid + ",highpass=f=2000,highpass=f=2000"), "side": (path, "pan=mono|c0=0.5*c0-0.5*c1")}
+    want.update(("stem:" + name, (f, mid)) for name, f in (stems or {}).items())
+    with ThreadPoolExecutor(6) as pool:
+        # onset flux at 100 Hz from the high-passed mix
+        hits = pool.submit(lambda: _block_rms(_decode(path, mid + ",highpass=f=120", sr=4000), 40))
+        env = dict(zip(want, pool.map(lambda w: _block_rms(_decode(*w), block), want.values())))
+    e = hits.result()
+    env["flux"] = [0.0] + [max(0.0, e[i] - e[i - 1]) for i in range(1, len(e))]
     env["_bps"] = bps
     return env
 
@@ -109,13 +109,15 @@ def chord_valence(name):
 
 def chords_from_abc(abc):
     """[(t0, t1, chord)] in seconds from a SheetSage-style ABC (Vocal voice bars carry the chords)."""
-    qm = re.search(r"^Q:\s*(\d+)/(\d+)\s*=\s*(\d+)", abc, re.M)
-    qpm = float(qm.group(3)) * float(qm.group(1)) / float(qm.group(2)) * 4 if qm else 100.0
+    qm = re.search(r"^Q:\s*(?:(\d+)/(\d+)\s*=\s*)?(\d+(?:\.\d+)?)(?![\d./])", abc, re.M)
+    qpm = (float(qm.group(3)) * float(qm.group(1) or 1) / float(qm.group(2) or 4) * 4 if qm else 0) or 100.0
     meter = re.search(r"^M:\s*(\d+)/(\d+)", abc, re.M)
     bar_wn = int(meter.group(1)) / float(meter.group(2)) if meter else 1.0
     t, out, section, sections, in_vocal = 0.0, [], None, [], False
     for line in abc.splitlines():
         s = line.strip()
+        if s.startswith("%%"):
+            continue
         if s.startswith("%"):
             section = s.lstrip("% ").strip()
             sections.append((section, t))
@@ -130,7 +132,7 @@ def chords_from_abc(abc):
             continue
         if not in_vocal or not s or s[0].isalpha() and s[1:2] == ":":
             continue
-        for bar in [b for b in s.split("|") if b.strip()]:
+        for bar in [b for b in s.split("|") if b.strip(" ]")]:
             dur = bar_wn * 4 * 60.0 / qpm
             if bar.strip().startswith("Z"):           # multi-bar rest
                 k = re.match(r"Z(\d*)", bar.strip()).group(1)
@@ -150,8 +152,9 @@ def trajectory(env, chords=None, bpm=100.0, duration=None):
     on = onsets(env["flux"])
     pts, ema = [], None
     stems = [k for k in env if k.startswith("stem:")]
-    t = WIN / 2
-    while t <= duration - WIN / 2 + 1e-6:
+    t = min(WIN, duration) / 2                 # a song shorter than the window still gets one point
+    end = max(t, duration - WIN / 2)
+    while t <= end + 1e-6:
         loud = _win(env["full"], bps, t)
         high = _win(env["high"], bps, t) - loud
         low = _win(env["low"], bps, t) - loud

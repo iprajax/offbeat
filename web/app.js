@@ -13,9 +13,10 @@ const S = {
   score: { source: null, original: "" }, cover: {}, agent: { rev: null }, scoreScale: 1, synth: null, lastSeed: null,
   src: { file: "song.m4a", label: "Original" }, view: { t0: 0, dur: 1 }, region: null, loop: false,
 };
+const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
 const store = Object.assign({ cot: "full", len: "0", qual: "8", random: true, accent: "coral", theme: "dark", takes: "1", engine: "yue2",
-  snap: true, follow: true, group: false, aceDur: "60", lengthGuard: true, autoCheck: true, autoFix: true, semWin: "0", abcWin: "0",
-  bLink: true, b: {}, mPreset: "streaming", mTarget: null, scoreCot: "full" }, JSON.parse(localStorage.getItem(KEY) || "{}"));
+  snap: true, follow: true, group: false, aceDur: "60", flashDepth: "2", coverEng: "yue2", lengthGuard: true, autoCheck: true, autoFix: true, semWin: "0", abcWin: "0",
+  bLink: true, b: {}, mPreset: "streaming", mTarget: null, scoreCot: "full" }, saved);
 const save = () => localStorage.setItem(KEY, JSON.stringify(store));
 S.dismissed = new Set(store.dismissed || []);
 
@@ -32,7 +33,11 @@ const fmtT = s => { s = Math.max(0, s || 0); const m = Math.floor(s / 60), r = s
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const ago = t => { const d = (Date.now() / 1000 - t); return d < 60 ? "now" : d < 3600 ? Math.floor(d / 60) + "m" : d < 86400 ? Math.floor(d / 3600) + "h" : Math.floor(d / 86400) + "d"; };
 const dB = v => v == null || isNaN(v) ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(1);
-const engineOf = m => (m && m.engine === "ace_step") ? "ace" : "yue2";
+const ENGINES = { yue2: "YuE2-3B", flash: "ACE Music v1 Flash", ace: "ACE-Step 1.5 Turbo" };
+const engineOf = m => ({ ace_step: "ace", ace_music: "flash" })[m && m.engine] || "yue2";
+// YuE2 and ACE Music share one token format, so YuE2 can redo, replace, extend or re-render songs of either
+const langName = code => { for (const l of Object.values((S.caps && S.caps.languages) || {})) { const f = Object.entries(l).find(x => x[1] === code); if (f) return f[0][0].toUpperCase() + f[0].slice(1); } return code; };
+const hasTokens = m => !!m && engineOf(m) !== "ace" && (m.frames || 0) > 0;
 const verdictOf = q => q && q.score != null ? (q.verdict || (q.score >= 75 ? "ok" : q.score >= 55 ? "warn" : "bad")) : null;
 // replace/extend/repaint/redo results copy the parent's group/take fields; they are not takes of that group
 const DERIVED = new Set(["replace", "extend", "ace-repaint", "ace-extend", "redo", "autofix", "render", "switch", "restyle"]);
@@ -80,7 +85,7 @@ const activeTab = () => ($(".tab.active") || {}).dataset?.tab || "create";
 
 // ------------------------------------------------------------------ submitting jobs
 async function submit(kind, params, label, takes) {
-  const n = (kind === "song" || kind === "ace") ? (takes || Number(store.takes) || 1) : 1;
+  const n = ["song", "ace", "flash"].includes(kind) ? (takes || Number(store.takes) || 1) : 1;
   if (n > 1) {
     const group = Math.random().toString(36).slice(2, 10), seed = Number(params.seed);
     let first;
@@ -116,7 +121,7 @@ function renderEngine() {
   document.body.classList.toggle("busy", !!run);
   let t, title = "OffBeat";
   if (!S.caps) { chip.classList.add("bad"); t = "Studio offline — run ./start.sh"; }
-  else if (!S.caps.cli) { chip.classList.add("bad"); t = "audio.cpp missing — brew install audio-cpp"; }
+  else if (!S.caps.cli) { chip.classList.add("bad"); t = "Engine missing — run ./install_engine.sh"; }
   else if (run) {
     chip.classList.add("busy");
     t = jobWaiting(run) ? `${jobWord(run)} · waiting for the engine${q ? ` · +${q}` : ""}`
@@ -125,7 +130,7 @@ function renderEngine() {
   } else {
     chip.classList.add("ok");
     const m = (S.caps.models || []).find(m => m.key === ($("#modelSel").value || "q8_0"));
-    t = `Ready · YuE2 ${(m ? m.key : "q8_0").toUpperCase()}${S.caps.tools && S.caps.tools.ace ? " · ACE-Step" : ""} · Metal`;
+    t = `Ready · YuE2 ${(m ? m.key : "q8_0").toUpperCase()}${S.caps.tools.flash ? " · ACE Flash" : ""}${S.caps.tools.ace ? " · ACE-Step" : ""} · Metal`;
   }
   if (txt.textContent !== t) txt.textContent = t;
   chip.title = t;
@@ -136,6 +141,8 @@ function renderEngine() {
 let pollTimer = null;
 async function poll(now) {
   clearTimeout(pollTimer);
+  const busy = () => S.jobs.some(j => j.status === "running" || j.status === "queued");
+  if (!now && document.hidden && S.caps && !busy()) return;       // visibilitychange starts it again
   if (!now) {
     try {
       const d = await api("/api/status");
@@ -154,9 +161,9 @@ async function poll(now) {
     if (typeof labTick === "function") labTick();
     if (isTake(S.cur)) renderTakes();
   }
-  const active = S.jobs.some(j => j.status === "running" || j.status === "queued");
-  pollTimer = setTimeout(() => poll(false), now ? 300 : active ? 1000 : 4000);
+  pollTimer = setTimeout(() => poll(false), now ? 300 : busy() ? 1000 : 4000);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(false); });
 
 async function onJobDone(j) {
   const r = j.result || {};
@@ -178,8 +185,8 @@ async function onJobDone(j) {
   await refreshSongs();
   if (!sid) return;
   const mine = S.mine.has(j.id);
-  if (j.kind === "song" || j.kind === "replace" || j.kind === "extend") qcToast(sid, j);
-  if (j.group && isTake(S.cur) && S.cur.group === j.group && ["song", "ace"].includes(j.kind)) { renderTakes(); toast(`Take ${j.take} ready`, "Listen", () => switchTake(sid), { icon: "library_add_check" }); return; }
+  if (["song", "flash", "replace", "extend"].includes(j.kind)) qcToast(sid, j);
+  if (j.group && isTake(S.cur) && S.cur.group === j.group && ["song", "ace", "flash"].includes(j.kind)) { renderTakes(); toast(`Take ${j.take} ready`, "Listen", () => switchTake(sid), { icon: "library_add_check" }); return; }
   if (mine && (audio.paused || !S.cur) && !(typeof LAB !== "undefined" && LAB.atlasOpen)) { await selectSong(sid); if (j.kind !== "plan") toast("Ready: " + (j.title || "song"), null, null, { icon: "check_circle" }); }
   else toast("Ready: " + (j.title || "song"), "Open", () => selectSong(sid, true), { icon: "check_circle" });
 }
@@ -211,22 +218,23 @@ function renderJobs() {
     let el = jobEls.get(j.id);
     if (!el) {
       el = document.createElement("div"); el.dataset.id = j.id;
-      el.innerHTML = `<span class="jt"></span><button class="icon-btn small" aria-label="Cancel"><span class="ms">close</span></button><div class="js"><span class="st-name"></span><span class="eta"></span></div><div class="bar"><i></i></div>`;
+      el.innerHTML = `<span class="jt"></span><button class="icon-btn small retry" aria-label="Try again" title="Try again" data-retry="${esc(j.id)}"><span class="ms">refresh</span></button><button class="icon-btn small end" aria-label="Cancel"><span class="ms">close</span></button><div class="js"><span class="st-name"></span><span class="eta"></span></div><div class="bar"><i></i></div>`;
       jobEls.set(j.id, el);
     }
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
     const wait = jobWaiting(j);
     el.className = "job " + j.status + (wait ? " waiting" : "");
     const title = `<span class="k">${esc(jobWord(j))}</span>${esc(j.title || j.kind)}`;
-    const jt = el.querySelector(".jt"); if (jt.innerHTML !== title) jt.innerHTML = title;
+    const jt = el.querySelector(".jt"); if (jt._html !== title) jt.innerHTML = jt._html = title;
     jt.title = j.title || j.kind;
-    const btn = el.querySelector("button");
+    const btn = el.querySelector(".end");
+    el.querySelector(".retry").hidden = j.status !== "failed";
     if (j.status === "failed") { btn.dataset.dismiss = j.id; delete btn.dataset.cancel; btn.title = "Dismiss"; btn.setAttribute("aria-label", "Dismiss"); }
     else { btn.dataset.cancel = j.id; delete btn.dataset.dismiss; btn.title = j.status === "running" ? "Stop" : "Remove from queue"; btn.setAttribute("aria-label", btn.title); }
     const n = (j.stages || []).length;
     const stage = j.status === "queued" ? "Queued" : j.status === "failed" ? esc((j.error || "failed").split("\n")[0]) : wait ? "Waiting for the engine — another model is running"
       : `${esc(j.stage || "Starting")}${n > 1 ? ` · ${j.stage_index + 1}/${n}` : ""}`;
-    const sn = el.querySelector(".st-name"); if (sn.innerHTML !== stage) sn.innerHTML = stage;
+    const sn = el.querySelector(".st-name"); if (sn._html !== stage) sn.innerHTML = sn._html = stage;
     sn.title = j.status === "failed" ? j.error : (j.detail || "");
     el.querySelector(".eta").textContent = j.status === "running" ? `${j.eta != null && !wait ? "~" + fmt(j.eta) + " · " : ""}${fmt(j.elapsed)}` : "";
     el.querySelector(".bar i").style.width = Math.round((j.progress || 0) * 100) + "%";
@@ -234,7 +242,12 @@ function renderJobs() {
 }
 $("#jobs").onclick = jobClick;
 async function jobClick(e) {
-  const c = e.target.closest("[data-cancel]"), d = e.target.closest("[data-dismiss]");
+  const c = e.target.closest("[data-cancel]"), d = e.target.closest("[data-dismiss]"), again = e.target.closest("[data-retry]");
+  if (again) {
+    try { const j = await act(`/api/jobs/${again.dataset.retry}/retry`, {}); S.mine.add(j.id); S.dismissed.add(again.dataset.retry); toast("Queued again", null, null, { icon: "refresh" }); }
+    catch (err) { toast("Could not retry: " + err.message, null, null, { icon: "error" }); }
+    poll(false); return;
+  }
   if (c) {
     const j = S.jobs.find(x => x.id === c.dataset.cancel);
     if (j && j.status === "running" && !confirm("Stop this job? Work done so far is discarded.")) return;
@@ -246,7 +259,7 @@ async function jobClick(e) {
 
 // ------------------------------------------------------------------ library browser
 async function refreshSongs() {
-  try { S.songs = (await api("/api/songs")).songs; } catch { S.songs = []; }
+  try { S.songs = (await api("/api/songs")).songs; } catch { /* server away: keep the list we have */ }
   renderProjects(); renderList(); if (S.cur) renderTakes();
   if (typeof labSongsChanged === "function") labSongsChanged();
 }
@@ -261,7 +274,7 @@ $("#projectSel").onchange = () => { store.project = $("#projectSel").value; save
 $("#groupBtn").onclick = () => { store.group = !store.group; save(); renderList(); };
 function songFlags(s) {
   const q = s.qc || {};
-  return { fav: !!s.favorite, yue2: engineOf(s) === "yue2", ace: engineOf(s) === "ace", checked: q.score != null,
+  return { fav: !!s.favorite, yue2: engineOf(s) === "yue2", ace: engineOf(s) === "ace", flash: engineOf(s) === "flash", checked: q.score != null,
     flagged: q.score != null && (verdictOf(q) !== "ok" || (q.loops || 0) > 0), master: !!(s.masters && s.masters.length), scores: !s.has_audio,
     emo: !!(s.has_analysis || s.emotion) };
 }
@@ -289,7 +302,7 @@ function itemHTML(s, byId, depth = 0) {
     <button class="mini" data-play="${s.id}" tabindex="-1" aria-label="${s.has_audio ? (playing ? "Pause" : "Play") : "Score only:"} ${esc(s.title)}"><span class="ms fill">${s.has_audio ? (playing ? "pause" : "play_arrow") : "music_note"}</span></button>
     <div class="it"><b title="${esc(s.title)}">${depth ? '<span class="ms twig" aria-hidden="true">subdirectory_arrow_right</span>' : ""}${s.favorite ? '<span class="ms fill fav-ic" aria-label="Favourite">favorite</span> ' : ""}${label}</b>
       <small>${stars}${depth ? "Version" : esc(KIND[s.kind] || s.kind)}${isTake(s) ? ` · take ${s.take}/${s.takes}` : ""}${emo}${from}</small></div>
-    <div class="meta"><div class="badges">${engineOf(s) === "ace" ? '<span class="eng-tag">ACE</span>' : ""}${q.score != null ? `<span class="qc-pill ${v}" title="Take check ${q.score} · ${v}">${q.score}</span>` : ""}${light ? `<span class="ldot ${light}" title="Licence: ${light}"></span>` : ""}</div>
+    <div class="meta"><div class="badges">${engineOf(s) === "ace" ? '<span class="eng-tag">ACE</span>' : engineOf(s) === "flash" ? '<span class="eng-tag">Flash</span>' : ""}${q.score != null ? `<span class="qc-pill ${v}" title="Take check ${q.score} · ${v}">${q.score}</span>` : ""}${light ? `<span class="ldot ${light}" title="Licence: ${light}"></span>` : ""}</div>
       <span>${s.duration ? fmt(s.duration) : "score"} · ${ago(s.created)}</span></div>
     <div class="row-acts"><button class="icon-btn small" data-rowdel="${s.id}" tabindex="-1" aria-label="Delete ${esc(s.title)}" title="Delete… (Delete key)"><span class="ms">delete</span></button>
       <button class="icon-btn small" data-rowmenu="${s.id}" tabindex="-1" aria-label="More actions for ${esc(s.title)}" title="More (right-click)"><span class="ms">more_vert</span></button></div>
@@ -331,8 +344,7 @@ $("#filters").onclick = e => {
   const c = e.target.closest(".chip"); if (!c) return;
   const f = c.dataset.f;
   S.filters.has(f) ? S.filters.delete(f) : S.filters.add(f);
-  if (f === "yue2" && S.filters.has("ace")) S.filters.delete("ace");
-  if (f === "ace" && S.filters.has("yue2")) S.filters.delete("yue2");
+  if (ENGINES[f]) Object.keys(ENGINES).forEach(k => k !== f && S.filters.delete(k));
   $$("#filters .chip").forEach(x => x.setAttribute("aria-pressed", S.filters.has(x.dataset.f)));
   renderList();
 };
@@ -502,9 +514,12 @@ function updateListPlayIcons() {
 
 // ------------------------------------------------------------------ song selection
 const audio = $("#audio");
+let selSeq = 0;
 async function selectSong(id, autoplay, keepTime) {
+  const n = ++selSeq;
   let m;
-  try { m = await api("/api/songs/" + id); } catch { toast("Song not found"); return; }
+  try { m = await api("/api/songs/" + id); } catch { if (n === selSeq) toast("Song not found"); return; }
+  if (n !== selSeq) return;       // another song was picked while this one loaded
   const same = S.cur && S.cur.id === id;
   S.cur = m; S.lastSeed = m.seed;
   history.replaceState(null, "", "#song=" + id);
@@ -515,15 +530,16 @@ async function selectSong(id, autoplay, keepTime) {
   const engine = engineOf(m);
   $("#planOnly").hidden = !!m.has_audio; $("#arrange").hidden = !m.has_audio;
   // remake availability
-  const yue = engine === "yue2", tokens = yue && (m.frames || 0) > 0;
+  const scored = engine !== "ace", tokens = hasTokens(m);
   const noScore = !m.has_score || m.cot === "off";
   const dis = (id, off, why) => { const b = $("#" + id); b.disabled = !!off; b.title = off ? why : ""; };
-  dis("aRedo", !tokens, "YuE2 songs with saved tokens only");
-  dis("aRestyle", !yue || noScore, "Needs a YuE2 song made with a score (Full or Melody)");
-  dis("aSwitch", !yue || noScore || (m.duration || 0) < 56, !yue || noScore ? "Needs a YuE2 song made with a score" : "Needs a song longer than ~56 s");
+  dis("aRedo", !tokens, "Needs a YuE2 or Flash song with saved tokens");
+  dis("aRestyle", !scored || noScore, "Needs a song made with a score");
+  dis("aSwitch", !tokens || noScore || (m.duration || 0) < 56, !tokens || noScore ? "Needs a YuE2 or Flash song made with a score" : "Needs a song longer than ~56 s");
   dis("aEdit", !m.has_score, "This song has no score");
-  dis("aStudio", !tokens, "YuE2 songs only");
-  dis("aExtend", !m.has_audio || (yue && !tokens) || (!yue && !(S.caps && S.caps.tools.ace)), "Needs audio (YuE2 tokens or ACE-Step)");
+  dis("aStudio", !tokens, "Needs a YuE2 or Flash song with saved tokens");
+  $("#aStudio").title = !tokens ? $("#aStudio").title : engine === "flash" ? "Render this song's tokens with YuE2, 32 steps: same song, YuE2's sound" : "";
+  dis("aExtend", !m.has_audio || (!tokens && !(S.caps && S.caps.tools.ace)), "Needs saved tokens, or ACE-Step installed");
   // audio
   if (m.has_audio) {
     const keepSrc = same && S.src.file !== "song.m4a" && ((m.masters || []).some(x => x.preview === S.src.file) || S.src.file === "mix-remix.m4a");
@@ -532,7 +548,7 @@ async function selectSong(id, autoplay, keepTime) {
     if (!audio.src.endsWith(url)) {
       const t = keepTime != null ? keepTime : 0;
       audio.src = url;
-      if (t) audio.addEventListener("loadedmetadata", () => { audio.currentTime = Math.min(t, Math.max(0, (audio.duration || t) - 0.5)); }, { once: true });
+      if (t) onLoaded(() => { audio.currentTime = Math.min(t, Math.max(0, (audio.duration || t) - 0.5)); });
     }
     if (autoplay) audio.play().catch(() => {});
     loadSongData(m.id);
@@ -574,12 +590,12 @@ function renderHead() {
   const steps = m.steps || 8, eng = engineOf(m);
   const key = m.key || m.keyscale, bpm = m.bpm;
   $("#songKicker").innerHTML = [
-    `<span class="pill eng">${eng === "ace" ? "ACE-Step" : "YuE2"}</span>`,
+    `<span class="pill eng">${{ ace: "ACE-Step", flash: "ACE Flash", yue2: "YuE2" }[eng]}</span>`,
     `<span class="pill">${esc(KIND[m.kind] || m.kind)}</span>`,
     m.duration ? `<span class="pill mono">${fmt(m.duration)}</span>` : "",
     // songwriting mode, quality and seed live in Details (Lyrics · Score · Details below): the header keeps what you scan for
     bpm ? `<span class="pill mono">${esc(bpm)} BPM</span>` : "", key ? `<span class="pill">${esc(key)}</span>` : "",
-    m.language ? `<span class="pill">${esc(m.language)}</span>` : "",
+    m.language ? `<span class="pill">${esc(langName(m.language))}</span>` : "",
     m.project ? `<span class="pill"><span class="ms" style="font-size:12px;vertical-align:-2px">folder</span> ${esc(m.project)}</span>` : "",
     parent ? `<span>from <a data-goto="${parent.id}" tabindex="0" role="link">${esc(parent.title)}</a></span>` : (m.parent ? `<span class="muted gone-parent" title="The song this was made from has been deleted">original deleted</span>` : ""),
     m.note ? `<span class="muted">${esc(m.note)}</span>` : "",
@@ -605,21 +621,21 @@ function renderHead() {
 function renderDetails() {
   const m = S.cur, steps = m.steps || 8;
   const d = {
-    Engine: engineOf(m) === "ace" ? "ACE-Step 1.5 Turbo" + (m.route ? " · " + m.route : "") : "YuE2-3B",
+    Engine: ENGINES[engineOf(m)] + (m.route ? " · " + m.route : "") + (engineOf(m) === "yue2" && (m.tools_used || []).includes("ace_music") ? " · tokens from " + ENGINES.flash : ""),
     Kind: KIND[m.kind] || m.kind, Created: new Date(m.created * 1000).toLocaleString(), Duration: m.duration ? fmt(m.duration) + (m.frames ? ` (${m.frames} tokens)` : "") : "—",
-    Songwriting: { full: "Full score", melody: "Melody", off: "Direct" }[m.cot] || m.cot, Quality: engineOf(m) === "yue2" && m.has_audio ? `${steps >= 32 ? "Studio" : steps >= 16 ? "High" : "Fast"} (${steps} steps)` : null, Score: m.abc_source || null, Seed: m.seed, Guidance: m.guidance ?? "auto",
+    Songwriting: { full: "Full score", melody: "Melody", off: "Direct" }[m.cot] || m.cot, Quality: engineOf(m) === "yue2" && m.has_audio ? `${steps >= 32 ? "Studio" : steps >= 16 ? "High" : "Fast"} (${steps} steps)` : engineOf(m) === "flash" && m.has_audio ? `${m.loop_depth === 3 ? "High" : "Standard"} (${steps} steps, ${m.loop_depth || 2} passes)` : null, Score: m.abc_source || null, Seed: m.seed, Guidance: m.guidance ?? "auto",
     Model: m.model, VAE: m.vae || null, "Render time": m.seconds_taken ? m.seconds_taken + " s" : "—",
     Sampling: Object.keys(m.sampling || {}).length ? JSON.stringify(m.sampling) : "defaults",
     "Max length": m.max_seconds ? fmt(m.max_seconds) : "full", "Redo from": m.from_seconds != null ? fmt(m.from_seconds) : null,
     Region: m.region ? m.region.map(x => fmt(x)).join(" – ") : null, "Length guard": m.length_guard != null ? String(m.length_guard) : null,
     "Style B": m.style_b || null, "Switch at": m.switch_at != null ? fmt(m.switch_at) : null, Reference: m.reference || null,
-    LoRA: m.ar_lora || m.nar_lora || m.ace_lora || null, Truncated: m.truncated ? "yes" : null, Folder: "outputs/songs/" + m.id,
+    LoRA: m.ar_lora || m.nar_lora || m.ace_lora || m.flash_lora || null, Truncated: m.truncated ? "yes" : null, Folder: "outputs/songs/" + m.id,
   };
   $("#details").innerHTML = Object.entries(d).filter(([, v]) => v != null && v !== "").map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
 }
 function renderDownloads() {
   const m = S.cur;
-  const it = (href, label, ext, icon = "download") => `<a href="${href}" download role="menuitem"><span class="ms">${icon}</span>${esc(label)}<small>${esc(ext)}</small></a>`;
+  const it = (href, label, ext, icon = "download") => `<a href="${esc(href)}" download role="menuitem"><span class="ms">${icon}</span>${esc(label)}<small>${esc(ext)}</small></a>`;
   const base = `/files/songs/${m.id}/`;
   let h = `<div class="mhead">Song</div>`;
   if (m.has_audio) h += it(base + "song.wav?download=1", "Mix · WAV 48 kHz", "wav") + it(base + "song.m4a?download=1", "Mix · AAC", "m4a");
@@ -678,7 +694,7 @@ async function switchTake(id) {
   const t = audio.currentTime || 0, playing = !audio.paused;
   await selectSong(id, false, t);
   const go = () => { audio.currentTime = Math.min(t, Math.max(0, (audio.duration || t) - 0.5)); if (playing) audio.play().catch(() => {}); tickOnce(); };
-  audio.readyState >= 1 ? go() : audio.addEventListener("loadedmetadata", go, { once: true });
+  audio.readyState >= 1 ? go() : onLoaded(go);
 }
 $("#takes").onclick = async e => {
   const t = e.target.closest("[data-take]"); if (t) return switchTake(t.dataset.take);
@@ -694,7 +710,11 @@ $("#songKicker").onclick = e => { const g = e.target.closest("[data-goto]"); if 
 $("#songKicker").onkeydown = e => { const g = e.target.closest("[data-goto]"); if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); selectSong(g.dataset.goto); } };
 function showWelcome() { if (typeof atlasClose === "function") atlasClose(true); S.cur = null; audio.pause(); $("#song").hidden = true; $("#welcome").hidden = false; history.replaceState(null, "", "#"); renderList(); renderSourceUI(); }
 $("#homeBtn").onclick = showWelcome;
-async function saveMeta(patch) { const m = await post("/api/songs/" + S.cur.id, patch); Object.assign(S.cur, m); refreshSongs(); renderHead(); return m; }
+async function saveMeta(patch) {
+  const cur = S.cur, m = await post("/api/songs/" + cur.id, patch);
+  Object.assign(cur, m); refreshSongs(); if (S.cur === cur) renderHead();
+  return m;
+}
 $("#songTitle").onclick = async () => { const t = prompt("Rename", S.cur.title); if (!t || !t.trim()) return; await saveMeta({ title: t.trim() }); };
 $("#songTitle").onkeydown = e => { if (e.key === "Enter") $("#songTitle").click(); };
 async function setFav(f) { await saveMeta({ favorite: f }); }
@@ -725,7 +745,7 @@ function closeMenus(focusBack) {
 $("#remakeMenu").addEventListener("click", () => ($("#remakeMenu").hidden = true));
 
 // ------------------------------------------------------------------ transport & playback source
-function togglePlay() { if (!S.cur || !S.cur.has_audio) return; if (typeof ensureCtx === "function") ensureCtx(); audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
+function togglePlay() { if (!S.cur || !S.cur.has_audio) return; if (S.mix.on) ensureCtx(); audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
 function updatePlay() {
   const p = !audio.paused;
   $("#playIcon").textContent = p ? "pause" : "play_arrow"; $("#playBtn").classList.toggle("playing", p);
@@ -734,8 +754,9 @@ function updatePlay() {
 function curDur() { return audio.duration && isFinite(audio.duration) ? audio.duration : (S.cur && S.cur.duration) || 0; }
 function updateAt() {
   const t = audio.currentTime || 0;
-  $$(".at").forEach(s => { const v = fmt(t); if (s.textContent !== v) s.textContent = v; });
-  $("#tCur").textContent = fmtT(t); $("#tDur").textContent = fmtT(curDur());
+  const put = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+  $$(".at").forEach(s => put(s, fmt(t)));
+  put($("#tCur"), fmtT(t)); put($("#tDur"), fmtT(curDur()));
 }
 $("#playBtn").onclick = togglePlay;
 $("#tStart").onclick = () => seek(0);
@@ -745,6 +766,9 @@ audio.addEventListener("pause", () => { updatePlay(); tickOnce(); if (typeof mix
 audio.addEventListener("ended", updatePlay);
 audio.addEventListener("seeked", () => { tickOnce(); if (typeof mixerSeek === "function") mixerSeek(); });
 audio.addEventListener("loadedmetadata", () => { updateAt(); if (typeof drawAll === "function") drawAll(); });
+audio.addEventListener("timeupdate", () => { if (document.hidden) tickOnce(); });      // a background tab gets no animation frames: keep the loop going
+// run fn once the audio just set has loaded, unless another file replaced it first
+function onLoaded(fn) { const src = audio.src; audio.addEventListener("loadedmetadata", () => { if (audio.src === src) fn(); }, { once: true }); }
 let raf = 0;
 function startTick() { cancelAnimationFrame(raf); const loop = () => { tickOnce(); if (!audio.paused) raf = requestAnimationFrame(loop); }; raf = requestAnimationFrame(loop); }
 function tickOnce() {
@@ -768,7 +792,7 @@ async function setSource(file, label) {
   const t = audio.currentTime || 0, playing = !audio.paused;
   S.src = { file, label: label || file };
   audio.src = `/files/songs/${S.cur.id}/${file}`;
-  audio.addEventListener("loadedmetadata", () => { audio.currentTime = Math.min(t, Math.max(0, audio.duration - 0.3)); if (playing) audio.play().catch(() => {}); }, { once: true });
+  onLoaded(() => { audio.currentTime = Math.min(t, Math.max(0, audio.duration - 0.3)); if (playing) audio.play().catch(() => {}); });
   renderSourceUI(); await updateSrcMeters();
 }
 function renderSourceUI() {
@@ -800,7 +824,7 @@ async function updateSrcMeters() {
 
 // ------------------------------------------------------------------ remake menu
 function fromSong(m, extra) {
-  return Object.assign({ style: m.style, lyrics: m.lyrics, cot: m.cot, steps: m.steps || 8, max_seconds: m.max_seconds, guidance: m.guidance,
+  return Object.assign({ style: m.style, lyrics: m.lyrics, cot: m.cot, steps: engineOf(m) === "yue2" ? m.steps || 8 : 8, max_seconds: m.max_seconds, guidance: m.guidance,
     sampling: m.sampling || {}, model: m.model && m.model.includes("q4") ? "q4_0" : m.model && m.model.includes("bf16") ? "bf16" : "q8_0",
     vae: m.vae && m.vae.includes("f32") ? "f32" : "f16", parent: m.id, project: m.project || undefined, bpm: m.bpm, key: m.key, language: m.language,
     rights_flags: m.rights_flags || undefined }, extra);
@@ -810,12 +834,25 @@ function aceFromSong(m, extra) {
     timesignature: m.timesignature, max_seconds: m.duration, seed: -1, reference: m.reference || undefined, project: m.project || undefined,
     ace_lora: m.ace_lora || undefined }, extra);
 }
+function flashFromSong(m, extra) {
+  const file = String(m.model || "");
+  return Object.assign({ style: m.style, lyrics: m.lyrics, language: m.language, max_seconds: m.max_seconds, score: m.cot !== "off", loop_depth: m.loop_depth,
+    flash_steps: m.steps, flash_model: file.includes("q4_0") ? "q4_0" : file.includes("f16") ? "f16" : "q8_0", flash_lora: m.flash_lora, parent: m.id,
+    project: m.project || undefined, bpm: m.bpm, key: m.key, rights_flags: m.rights_flags || undefined }, extra);
+}
+// a new version of a song with the engine that made it: `extra` is what differs (style, seed, score, note…)
+function again(m, extra, label, takes = 1) {
+  const e = engineOf(m);
+  if (e === "ace") return submit("ace", aceFromSong(m, { parent: m.id, seed: extra.seed, style: extra.style || m.style }), label, takes);
+  return submit(e === "flash" ? "flash" : "song", (e === "flash" ? flashFromSong : fromSong)(m, extra), label, takes);
+}
 const at = () => Math.round((audio.currentTime || 0) * 10) / 10;
-$("#aVariation").onclick = () => { const m = S.cur; engineOf(m) === "ace" ? submit("ace", aceFromSong(m, { parent: m.id }), "Variation · " + m.title, 1) : submit("song", fromSong(m, { mode: "variation", seed: -1, abc: m.abc_source === "supplied" ? m.abc : "" }), "Variation · " + m.title, 1); };
-$("#aBest").onclick = () => { const m = S.cur; engineOf(m) === "ace" ? submit("ace", aceFromSong(m, { parent: m.id }), "Best of 4 · " + m.title, 4) : submit("song", fromSong(m, { mode: "variation", seed: -1, abc: m.abc_source === "supplied" ? m.abc : "", note: "best of 4 · " + m.title }), "Best of 4 · " + m.title, 4); };
+const ownScore = m => m.abc_source === "supplied" ? m.abc : "";
+$("#aVariation").onclick = () => { const m = S.cur; again(m, { mode: "variation", seed: -1, abc: ownScore(m) }, "Variation · " + m.title); };
+$("#aBest").onclick = () => { const m = S.cur; again(m, { mode: "variation", seed: -1, abc: ownScore(m), note: "best of 4 · " + m.title }, "Best of 4 · " + m.title, 4); };
 function redoFrom(t) {
   const m = S.cur;
-  if (engineOf(m) !== "yue2" || !m.frames) return toast("Redo from the playhead needs a YuE2 song with saved tokens");
+  if (!hasTokens(m)) return toast("Redo from the playhead needs a YuE2 or Flash song with saved tokens");
   if (t < 2 || t > (m.duration || 0) - 3) return toast("Put the playhead where the new take should start (2 s in, 3 s before the end)");
   submit("song", fromSong(m, { mode: "redo", seed: -1, from_seconds: Math.round(t * 10) / 10 }), `Redo from ${fmt(t)} · ${m.title}`, 1);
 }
@@ -824,7 +861,7 @@ $("#aRestyle").onclick = () => openInline("restyle");
 $("#aSwitch").onclick = () => openInline("switch");
 $("#aExtend").onclick = () => openInline("extend");
 $("#aEdit").onclick = $("#planEdit").onclick = () => { loadIntoCreate(S.cur); loadScore(S.cur.abc, S.cur); tab("score"); };
-$("#planRender").onclick = () => { const m = S.cur; submit("song", fromSong(m, { mode: "remake", abc: m.abc, seed: m.seed, steps: Number(store.qual) }), m.title, 1); };
+$("#planRender").onclick = () => { const m = S.cur; again(m, Object.assign({ mode: "remake", abc: m.abc, seed: m.seed }, engineOf(m) === "yue2" ? { steps: Number(store.qual) } : {}), m.title); };
 $("#aStudio").onclick = () => {
   const m = S.cur, f32 = S.caps && S.caps.vaes.find(v => v.key === "f32" && v.available);
   submit("render", { parent: m.id, steps: 32, vae: f32 ? "f32" : (m.vae && m.vae.includes("f32") ? "f32" : "f16") }, "Studio render · " + m.title);
@@ -833,7 +870,7 @@ $("#aAgent").onclick = () => { tab("agent"); $("#feedback").focus(); };
 // a song imported without the browser preview (song.m4a) still plays: fall back to its WAV once
 audio.addEventListener("error", () => {
   const u = audio.currentSrc || audio.src || "", m = u.match(/\/files\/songs\/([^/]+)\/song\.m4a$/);
-  if (m && S.cur && S.cur.id === m[1]) { const t = audio.currentTime; audio.src = `/files/songs/${m[1]}/song.wav`; if (t) audio.addEventListener("loadedmetadata", () => (audio.currentTime = t), { once: true }); }
+  if (m && S.cur && S.cur.id === m[1]) { const t = audio.currentTime; audio.src = `/files/songs/${m[1]}/song.wav`; if (t) onLoaded(() => (audio.currentTime = t)); }
 });
 $("#aCover").onclick = () => { S.cover = { song: S.cur.id, name: S.cur.title }; showCoverSrc(`/files/songs/${S.cur.id}/song.m4a`); tab("cover"); };
 $("#aReuse").onclick = () => { loadIntoCreate(S.cur, true); tab("create"); toast("Settings loaded into Create"); };
@@ -843,7 +880,7 @@ let inlineMode = null;
 function openInline(mode) {
   const m = S.cur; inlineMode = mode; const f = $("#inlineForm"), body = $("#inlineBody");
   f.hidden = false;
-  const r = S.region, t = at(), yue = engineOf(m) === "yue2";
+  const r = S.region, t = at();
   const styleBox = (v, ph) => `<textarea id="inlineStyle" rows="2" placeholder="${esc(ph || "style")}">${esc(v || "")}</textarea>`;
   const seedBox = `<label>Seed<input type="number" id="inlineSeed" placeholder="random"></label>`;
   let label = "", hint = "", go = "Go";
@@ -852,7 +889,7 @@ function openInline(mode) {
   if (mode === "extend") {
     label = "Extend the ending";
     const ace = S.caps && S.caps.tools.ace;
-    body.innerHTML = `<div class="row3"><label>Engine<select id="inlineEngine">${yue && m.frames ? `<option value="yue2">YuE2 · continue tokens</option>` : ""}${ace ? `<option value="ace">ACE-Step · repaint the tail</option>` : ""}</select></label>
+    body.innerHTML = `<div class="row3"><label>Engine<select id="inlineEngine">${hasTokens(m) ? `<option value="yue2">YuE2 · continue tokens</option>` : ""}${ace ? `<option value="ace">ACE-Step · repaint the tail</option>` : ""}</select></label>
       <label>Add seconds<input type="number" id="inlineSecs" value="20" min="5" max="120" step="5"></label>${seedBox}</div>${styleBox(m.style, "style (optional)")}`;
     go = "Extend"; hint = "YuE2 continues without a score (direct); ACE-Step repaints a padded tail";
   }
@@ -877,11 +914,11 @@ $("#inlineClose").onclick = () => ($("#inlineForm").hidden = true);
 $("#inlineGo").onclick = () => {
   const m = S.cur, st = ($("#inlineStyle") || {}).value?.trim() || "";
   const seedV = $("#inlineSeed") && $("#inlineSeed").value !== "" ? Number($("#inlineSeed").value) : -1;
-  if (inlineMode === "restyle") { if (!st) return toast("Describe the style"); submit("song", fromSong(m, { mode: "restyle", style: st, abc: m.abc, seed: m.seed, note: "restyle of " + m.title }), "Restyle · " + m.title, 1); }
+  if (inlineMode === "restyle") { if (!st) return toast("Describe the style"); again(m, { mode: "restyle", style: st, abc: m.abc, seed: m.seed, note: "restyle of " + m.title }, "Restyle · " + m.title); }
   if (inlineMode === "switch") {
     const t = at(); if (!st) return toast("Describe the new style");
     if (t < 47 || t > m.duration - 6) return toast("Pick a point after 0:47 and 6 s before the end");
-    submit("switch", { parent: m.id, at_seconds: t, style_b: st, steps: m.steps || 8 }, `Switch at ${fmt(t)} · ${m.title}`);
+    submit("switch", { parent: m.id, at_seconds: t, style_b: st, steps: fromSong(m).steps }, `Switch at ${fmt(t)} · ${m.title}`);
   }
   if (inlineMode === "extend") {
     const secs = Number($("#inlineSecs").value) || 20, eng = $("#inlineEngine").value;

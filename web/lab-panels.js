@@ -21,7 +21,7 @@ async function arcPlanInit() {
   if (!ARCP.points) { const p = ps.find(x => x.slug === ARCP.preset) || ps[0]; if (p) { ARCP.preset = p.slug; ARCP.points = p.points.map(q => q.slice(0, 3)); } else ARCP.points = [[0, 0, -0.4], [0.5, 0.2, 0.5], [1, 0.1, 0]]; }
   const shapes = ps.filter(p => !String(p.slug).startsWith("like:")), likes = ps.filter(p => String(p.slug).startsWith("like:"));
   const o = p => `<option value="${esc(p.slug)}">${esc(arcPresetName(p))}</option>`;
-  body.innerHTML = `<p class="muted">Choose a shape or drag the points: <b style="color:${A_COL}">●&nbsp;energy</b> (calm to intense) and <b style="color:${V_COL}">◆&nbsp;mood</b> (dark to bright) across the song.</p>
+  body.innerHTML = `<p class="muted">Choose a shape or drag the points: <b><span style="color:${A_COL}">●</span>&nbsp;energy</b> (calm to intense) and <b><span style="color:${V_COL}">◆</span>&nbsp;mood</b> (dark to bright) across the song.</p>
     <div class="row2"><label class="stack">Shape<select id="apPreset"><option value="custom">Your own shape</option>${shapes.length ? `<optgroup label="Shapes">${shapes.map(o).join("")}</optgroup>` : ""}${likes.length ? `<optgroup label="Like one of your songs">${likes.map(o).join("")}</optgroup>` : ""}</select></label>
       <label class="stack">Length <span class="mono" id="apDurVal"></span><input type="range" id="apDur" min="30" max="360" step="5" value="${ARCP.dur}"></label></div>
     <div class="muted small" id="apDesc"></div>
@@ -198,10 +198,13 @@ function finishRender() {
   labTick();
 }
 async function extractsLoad() {
-  const m = S.cur; if (!m) return; FIN.id = m.id; FIN.extracts = null;
+  const m = S.cur; if (!m) return; Object.assign(FIN, { id: m.id, extracts: null, eErr: null });
   if (!labHas("finish", "get", "extracts") && !(LAB.mock && LAB.mock["GET finish/extracts"])) return;
-  try { FIN.extracts = (await labGet("finish", "extracts", { song: m.id })).extracts || []; FIN.eErr = null; } catch (e) { FIN.eErr = e.message; FIN.extracts = []; }
-  if (S.cur && S.cur.id === m.id && activeTab() === "mix") finishRender();
+  let extracts = [], eErr = null;
+  try { extracts = (await labGet("finish", "extracts", { song: m.id })).extracts || []; } catch (e) { eErr = e.message; }
+  if (!S.cur || S.cur.id !== m.id) { if (FIN.id === m.id) FIN.id = null; return; }
+  Object.assign(FIN, { extracts, eErr });
+  if (activeTab() === "mix") finishRender();
 }
 $("#pane-mix").addEventListener("click", e => {
   const t = e.target, m = S.cur;
@@ -219,7 +222,7 @@ LAB.done.extract = async (j, r) => {
 };
 
 // ================================================================== RELEASE · release pack
-const REL = Object.assign({ id: null, prev: null, err: null, lrc: null, lrcErr: null, cover: null, coverBusy: false, style: "", plats: null, stems: false, formats: null, packs: {} }, store.relPack || {});
+const REL = Object.assign({ id: null, prev: null, err: null, lrc: null, lrcErr: null, cover: null, coverBusy: null, typed: {}, n: 0, style: "", plats: null, stems: false, formats: null, packs: {} }, store.relPack || {});
 const relSave = () => { store.relPack = { plats: REL.plats, stems: REL.stems, formats: REL.formats, packs: REL.packs, style: REL.style }; save(); };
 const PLATFORMS = [["soundcloud", "SoundCloud"], ["youtube", "YouTube"], ["spotify", "Spotify"], ["apple", "Apple Music"], ["bandcamp", "Bandcamp"], ["distributor", "A distributor"]];
 const FORMAT_WORDS = { wav24: "WAV 24-bit", wav16: "WAV 16-bit", flac: "FLAC", mp3: "MP3 320", aac: "AAC" };
@@ -239,13 +242,14 @@ async function relPackLoad(force) {
   if (!m) { box.innerHTML = ""; return; }
   const plats = relPlatforms(); if (!REL.plats || !REL.plats.some(k => plats.some(p => p[0] === k))) REL.plats = [plats[0][0]];
   if (REL.id !== m.id || force) {
-    if (REL.id !== m.id) { REL.prev = null; REL.lrc = null; REL.cover = null; REL.coverErr = null; }
+    if (REL.id !== m.id) { REL.prev = null; REL.lrc = null; REL.cover = null; REL.coverErr = null; REL.typed = {}; }
     REL.id = m.id; REL.err = null; REL.lrcErr = null;
     relRender();
-    const sid = m.id, lrcOn = labHas("release", "get", "lrc") || (LAB.mock && LAB.mock["GET release/lrc"]);
+    const sid = m.id, n = ++REL.n, lrcOn = labHas("release", "get", "lrc") || (LAB.mock && LAB.mock["GET release/lrc"]);
     const [p, l] = await Promise.all([labGet("release", "preview", { song: sid, platforms: REL.plats.join(","), stems: REL.stems ? "1" : "" }).catch(e => ({ _err: e.message })),
       lrcOn ? labGet("release", "lrc", { song: sid }).catch(e => ({ _err: e.message })) : Promise.resolve(null)]);
-    if (!S.cur || S.cur.id !== sid) return;
+    if (REL.n !== n) return;
+    if (!S.cur || S.cur.id !== sid) { REL.id = null; return; }
     if (p._err) REL.err = p._err; else REL.prev = p;
     if (l) { if (l._err) REL.lrcErr = l._err; else REL.lrc = l; }
     const c = REL.prev && REL.prev.cover;
@@ -262,9 +266,8 @@ function relRender() {
   const cls = c => (/info|note/i.test(c.level || "") ? "info" : c.ok ? "ok" : /bad|block|fail|error|must/i.test(c.level || "") ? "bad" : "warn");
   const by = k => checks.filter(c => cls(c) === k), bad = by("bad"), warn = by("warn"), good = by("ok"), info = by("info"), graded = bad.length + warn.length + good.length;
   const meta = Object.assign({ title: m.title, artist: m.artist || "", album: "", genre: "", year: new Date().getFullYear(), isrc: "", language: m.language || "", explicit: null, description: "" }, (p && p.meta) || {});
-  const form = $("#rmTitle") ? Object.fromEntries($$("[data-rm]", box).map(i => [i.dataset.rm, i.value])) : null;
-  const val = k => esc(String((form && k in form ? form[k] : meta[k]) ?? ""));
-  const exp = form ? form.explicit : meta.explicit == null ? "" : meta.explicit ? "yes" : "no";
+  const val = k => esc(String(REL.typed[k] ?? meta[k] ?? ""));
+  const exp = REL.typed.explicit ?? (meta.explicit == null ? "" : meta.explicit ? "yes" : "no");
   const plats = relPlatforms(), caps = relCaps();
   const formats = Array.isArray(caps.formats) && caps.formats.length ? caps.formats : null;
   const lp = p && isObj(p.last_pack) ? { url: p.last_pack.url, files: p.last_pack.files, t: (p.last_pack.created || 0) * 1000, attention: p.last_pack.attention } : null;
@@ -290,12 +293,12 @@ function relRender() {
       <div class="row2"><label class="stack">Album or EP<input type="text" data-rm="album" value="${val("album")}" placeholder="leave empty for a single"></label><label class="stack">Genre<input type="text" data-rm="genre" value="${val("genre")}"></label></div>
       <div class="row3"><label class="stack">Year<input type="text" inputmode="numeric" maxlength="4" data-rm="year" value="${val("year")}"></label><label class="stack">Language<input type="text" data-rm="language" value="${val("language")}"></label><label class="stack" title="The recording code your distributor gives you. Leave empty if you have none.">ISRC<input type="text" data-rm="isrc" value="${val("isrc")}" placeholder="optional"></label></div>
       <label class="stack">Explicit lyrics?<select data-rm="explicit"><option value="" ${exp === "" ? "selected" : ""}>Not set yet</option><option value="no" ${exp === "no" ? "selected" : ""}>No — clean</option><option value="yes" ${exp === "yes" ? "selected" : ""}>Yes — explicit</option></select></label>
-      <label class="stack">Description${meta.description_is_default && !form ? ` <span class="hint">the studio's draft — edit it before uploading</span>` : ""}<textarea data-rm="description" rows="5" placeholder="A few lines for the track page">${val("description")}</textarea></label>
-      <div class="lab-go"><button class="btn tonal small" id="rmSave" ${labHas("release", "post", "metadata") ? "" : "disabled title='Not available yet'"}><span class="ms">save</span>Save details</button><span class="muted" id="rmNote"></span></div></details>
+      <label class="stack">Description${meta.description_is_default && REL.typed.description == null ? ` <span class="hint">the studio's draft — edit it before uploading</span>` : ""}<textarea data-rm="description" rows="5" placeholder="A few lines for the track page">${val("description")}</textarea></label>
+      <div class="lab-go"><button class="btn tonal small" id="rmSave" ${!labHas("release", "post", "metadata") ? "disabled title='Not available yet'" : p ? "" : "disabled title='The saved details are not loaded'"}><span class="ms">save</span>Save details</button><span class="muted" id="rmNote"></span></div></details>
     <details class="card" data-k="cover" ${isOpen("cover", false)}><summary><span class="ms">image</span>Cover art<span class="grow"></span><span class="hint">${REL.cover ? "made" : `${caps.cover_px || 3000} × ${caps.cover_px || 3000}, drawn from the song`}</span></summary>
       <div class="rp-cover"><div class="rp-art">${REL.cover && (REL.cover.png_url || REL.cover.svg_url) ? `<img src="${esc(REL.cover.png_url || REL.cover.svg_url)}" alt="Cover art for ${esc(m.title)}">` : `<span class="ms big">image</span>`}</div>
         <div class="rp-cside"><label class="stack">Look${styles.length ? `<select id="rcStyle"><option value="">Automatic</option>${styles.map(s => `<option value="${esc(s)}" ${s === curStyle ? "selected" : ""}>${esc(cap1(s))}</option>`).join("")}</select>` : `<input type="text" id="rcStyle" placeholder="automatic" value="${esc(curStyle || "")}">`}</label>
-          <div class="tool-row"><button class="btn tonal small" id="rcGo" ${whyC ? `disabled title="${esc(whyC)}"` : ""} ${REL.coverBusy ? "disabled" : ""}><span class="ms">${REL.coverBusy ? "hourglass_top" : "auto_awesome"}</span>${REL.cover ? "Make another" : "Make cover art"}</button></div>
+          <div class="tool-row"><button class="btn tonal small" id="rcGo" ${whyC ? `disabled title="${esc(whyC)}"` : ""} ${REL.coverBusy === m.id ? "disabled" : ""}><span class="ms">${REL.coverBusy === m.id ? "hourglass_top" : "auto_awesome"}</span>${REL.cover ? "Make another" : "Make cover art"}</button></div>
           ${REL.cover ? `<div class="tool-row">${REL.cover.png_url ? `<a class="text-btn" href="${esc(withQ(REL.cover.png_url, "download=1"))}" download><span class="ms">download</span>PNG</a>` : ""}${REL.cover.svg_url ? `<a class="text-btn" href="${esc(withQ(REL.cover.svg_url, "download=1"))}" download><span class="ms">download</span>SVG</a>` : ""}</div>` : ""}
           <div class="muted small">Drawn from the song's own emotion path, title and artist. No image model is used, so the picture is yours.</div></div></div>${REL.coverErr ? labErr(REL.coverErr) : ""}</details>
     <details class="card" data-k="lrc" ${isOpen("lrc", false)}><summary><span class="ms">lyrics</span>Synced lyrics<span class="grow"></span><span class="hint">${REL.lrcErr ? "not available" : lrcLines.length ? `${lrcLines.length} timed lines` : REL.lrc == null ? "" : "plain lyrics only"}</span></summary>
@@ -321,19 +324,27 @@ $("#relPack").addEventListener("click", async e => {
   if (t.closest("#rmSave")) {
     const body = { song: m.id }; $$("#relPack [data-rm]").forEach(i => (body[i.dataset.rm] = i.value.trim()));
     body.explicit = body.explicit === "" ? null : body.explicit === "yes";
-    try { await labPost("release", "metadata", body); toast("Song details saved", null, null, { icon: "sell" }); await relPackLoad(true); const n = $("#rmNote"); if (n) n.textContent = "Saved."; }
-    catch (err) { $("#rmNote").textContent = ""; toast("Could not save the details: " + err.message, null, null, { icon: "error", ms: 8000 }); }
+    const sent = REL.typed;
+    try {
+      await labPost("release", "metadata", body); toast("Song details saved", null, null, { icon: "sell" });
+      if (REL.typed === sent) Object.keys(sent).forEach(k => { const v = sent[k].trim(); if (v === (k === "explicit" ? { true: "yes", false: "no" }[body[k]] || "" : body[k])) delete sent[k]; });
+      if (S.cur && S.cur.id === m.id) { await relPackLoad(true); const n = $("#rmNote"); if (n) n.textContent = "Saved."; }
+    }
+    catch (err) { const n = $("#rmNote"); if (n) n.textContent = ""; toast("Could not save the details: " + err.message, null, null, { icon: "error", ms: 8000 }); }
     return;
   }
   if (t.closest("#rcGo")) {
-    REL.style = $("#rcStyle").value.trim(); relSave(); REL.coverBusy = true; REL.coverErr = null; relRender();
+    REL.style = $("#rcStyle").value.trim(); relSave(); REL.coverBusy = m.id; REL.coverErr = null; relRender();
     const body = { song: m.id, seed: Math.floor(Math.random() * 1e6) }; if (REL.style) body.style = REL.style;
-    try { REL.cover = await labPost("release", "cover", body); } catch (err) { REL.coverErr = "Could not make the cover art: " + err.message; }
-    REL.coverBusy = false; if (S.cur && S.cur.id === m.id) relPackLoad(true);
+    let cover = null, coverErr = null;
+    try { cover = await labPost("release", "cover", body); } catch (err) { coverErr = "Could not make the cover art: " + err.message; }
+    if (REL.coverBusy === m.id) REL.coverBusy = null;
+    if (REL.id === m.id && S.cur && S.cur.id === m.id) { if (cover) REL.cover = cover; REL.coverErr = coverErr; relPackLoad(true); }
     return;
   }
   if (t.closest("#rpGo")) { const p = { song: m.id, platforms: REL.plats.slice(), stems: REL.stems }; if (REL.formats) p.formats = REL.formats.slice(); return labRun("release-pack", p, "Release pack · " + m.title); }
 });
+$("#relPack").addEventListener("input", e => { const k = e.target.dataset.rm; if (k) REL.typed[k] = e.target.value; });
 $("#relPack").addEventListener("change", e => {
   if (e.target.closest("#rpPlats")) { REL.plats = $$("#rpPlats input:checked").map(i => i.value); relSave(); if (REL.plats.length) relPackLoad(true); else relRender(); }
   if (e.target.id === "rpStems") { REL.stems = e.target.checked; relSave(); relPackLoad(true); }

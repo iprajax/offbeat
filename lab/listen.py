@@ -2,7 +2,7 @@
 vocals, mood, structure, production, what works, what does not). Its prose is parsed into fields, and its tempo, key
 and instrument claims are checked against the studio's own measurements. Contract: docs/LAB.md section 4;
 how-to and measurements: docs/lab/listen.md."""
-import os, re, shutil, time
+import os, re, time
 
 S = None
 
@@ -239,7 +239,7 @@ def parse_instruments(text):
 PITCH = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 PC_NAMES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 _KEY_LONG = re.compile(r"\b([A-G])[ \-]?(#|♯|b|♭|sharp|flat)?[ \-]?(major|minor|maj|min)\b")
-_KEY_SHORT = re.compile(r"\b([A-G])(#|♯|b|♭)?(m)?\b(?![#♯'’/])")
+_KEY_SHORT = re.compile(r"\b([A-G])(#|♯|b|♭)?(m)?(?![\w#♯'’/])")
 
 
 def parse_key(text, loose=False):
@@ -314,9 +314,9 @@ def tempo_feel_line(tk):
 # ---- cross-checks against analysis.json -------------------------------------------------------------------------------
 
 STEM_WORDS = [   # first match wins: "bass drum" is drums, "bass guitar" is bass
-    ("vocals", r"vocal|voice|singer|singing|choir|chorus|chant|rap|humming|harmonies"),
-    ("drums", r"drum|kick|snare|hi-?hat|\bhats?\b|cymbal|percussion|clap|tabla|dhol|conga|bongo|shaker|tambourine|rim|tom|djembe|cajon|808 kick"),
-    ("bass", r"bass|\bsub\b|808"),
+    ("vocals", r"vocal|voice|singer|singing|choir|chorus|\bchant|\brap(?:s|pers?|ping)?\b|humming|harmonies"),
+    ("drums", r"drum|kick|snare|hi-?hat|\bhats?\b|cymbal|percussion|clap|tabla|dhol|conga|bongo|shaker|tambourine|\brim(?:s|shots?)?\b|\btom(?:s|-?toms?)?\b|djembe|cajon|808 kick"),
+    ("bass", r"bass(?!oon)|\bsub\b|808"),
     ("guitar", r"guitar"),
     ("piano", r"piano|keys\b|keyboard|rhodes|wurlitzer"),
 ]
@@ -686,12 +686,10 @@ def _prepare(job, sid):
     dur = S.audiolab.duration(src)
     if dur > MAX_SECONDS:
         raise ValueError("the listening model takes songs up to 20 minutes; this one is %.0f minutes" % (dur / 60.0))
-    work = os.path.join(S.SONGS, ".work-" + job.id)
-    os.makedirs(work, exist_ok=True)
+    work = job.scratch(os.path.join(S.SONGS, ".work-" + job.id))
     wav = os.path.join(work, "song16.wav")
     r = S.audiolab._run(["-y", "-i", src, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav])
     if r.returncode != 0 or not os.path.exists(wav):
-        shutil.rmtree(work, ignore_errors=True)
         raise RuntimeError("could not decode the song: " + r.stderr[-300:])
     return d, meta, dur, work, wav
 
@@ -724,17 +722,14 @@ def _notes_path(d):
     return os.path.join(d, "listen.json")
 
 
-def _add_tool(d, key, listen=None):
-    """Read-modify-write of meta.json touching only tools_used and listen."""
-    mp = os.path.join(d, "meta.json")
-    meta = S.read_json(mp)
-    if meta is None:
-        return
-    if key not in (meta.get("tools_used") or []):
-        meta["tools_used"] = (meta.get("tools_used") or []) + [key]
-    if listen is not None:
-        meta["listen"] = listen
-    S.write_json(mp, meta)
+def _add_tool(sid, key, listen=None):
+    """Record the tool (and the short notes) on the song."""
+    def add(meta):
+        if key not in (meta.get("tools_used") or []):
+            meta["tools_used"] = (meta.get("tools_used") or []) + [key]
+        if listen is not None:
+            meta["listen"] = listen
+    S.update_meta(sid, add)
 
 
 def job_listen(job):
@@ -744,35 +739,32 @@ def job_listen(job):
     if depth not in ("quick", "full"):
         raise ValueError("depth must be quick or full")
     d, meta, dur, work, wav = _prepare(job, sid)
-    try:
-        items = [dict(q, instruct=q["instruct"].replace("{dur}", spoken_length(dur)))
-                 for q in QUESTIONS if depth == "full" or q["id"] in QUICK]
-        job.tracker = _tracker(job, [["Loading the listening model", LOAD_S, "mode=offline"],
-                                     ["Listening", sum(question_seconds(dur, q["max_tokens"]) for q in items), "__run_end__ Listening"],
-                                     ["Checking against the measurements", 2, None]], [q["id"].replace("_", " and ") for q in items])
-        t0 = time.time()
-        raw = ask_model(job, wav, items, work, os.path.join(d, "listen.log"))
-        took = time.time() - t0
-        if not any(raw.values()):
-            raise RuntimeError("the listening model returned no text")
-        analysis = S.read_json(os.path.join(d, "analysis.json"))
-        notes = build_notes(raw, analysis, meta, dur)
-        old = S.read_json(_notes_path(d), {}) or {}
-        out = {"model": MODEL_NAME, "license": LICENSE, "created": time.time(), "depth": depth, "song": sid,
-               "duration": round(dur, 1), "seconds": round(took, 1)}
-        out.update(notes)
-        out["raw"] = dict((BY_ID[k]["label"], raw.get(k, "")) for k in [q["id"] for q in items])
-        out["raw_by_id"] = raw
-        out["prompts"] = dict((q["label"], q["instruct"]) for q in items)
-        out["has_analysis"] = bool(analysis)
-        out["qa"] = old.get("qa") or []
-        S.write_json(_notes_path(d), out)
-        _add_tool(d, "music_flamingo", {"genre": out["genre"], "mood": out["mood"], "summary": out["summary"]})
-        bad = [c for c in out["checks"] if c.get("agrees") is False]
-        job.result = {"song": sid, "depth": depth, "genre": out["genre"], "mood": out["mood"], "summary": out["summary"],
-                      "checks": len(out["checks"]), "disagreements": len(bad), "seconds": out["seconds"]}
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    items = [dict(q, instruct=q["instruct"].replace("{dur}", spoken_length(dur)))
+             for q in QUESTIONS if depth == "full" or q["id"] in QUICK]
+    job.tracker = _tracker(job, [["Loading the listening model", LOAD_S, "mode=offline"],
+                                 ["Listening", sum(question_seconds(dur, q["max_tokens"]) for q in items), "__run_end__ Listening"],
+                                 ["Checking against the measurements", 2, None]], [q["id"].replace("_", " and ") for q in items])
+    t0 = time.time()
+    raw = ask_model(job, wav, items, work, os.path.join(d, "listen.log"))
+    took = time.time() - t0
+    if not any(raw.values()):
+        raise RuntimeError("the listening model returned no text")
+    analysis = S.read_json(os.path.join(d, "analysis.json"))
+    notes = build_notes(raw, analysis, meta, dur)
+    old = S.read_json(_notes_path(d), {}) or {}
+    out = {"model": MODEL_NAME, "license": LICENSE, "created": time.time(), "depth": depth, "song": sid,
+           "duration": round(dur, 1), "seconds": round(took, 1)}
+    out.update(notes)
+    out["raw"] = dict((BY_ID[k]["label"], raw.get(k, "")) for k in [q["id"] for q in items])
+    out["raw_by_id"] = raw
+    out["prompts"] = dict((q["label"], q["instruct"]) for q in items)
+    out["has_analysis"] = bool(analysis)
+    out["qa"] = old.get("qa") or []
+    S.write_json(_notes_path(d), out)
+    _add_tool(sid, "music_flamingo", {"genre": out["genre"], "mood": out["mood"], "summary": out["summary"]})
+    bad = [c for c in out["checks"] if c.get("agrees") is False]
+    job.result = {"song": sid, "depth": depth, "genre": out["genre"], "mood": out["mood"], "summary": out["summary"],
+                  "checks": len(out["checks"]), "disagreements": len(bad), "seconds": out["seconds"]}
 
 
 def job_ask(job):
@@ -784,38 +776,35 @@ def job_ask(job):
     if len(q) > 300:
         raise ValueError("keep the question under 300 characters")
     d, meta, dur, work, wav = _prepare(job, sid)
-    try:
-        job.tracker = _tracker(job, [["Loading the listening model", LOAD_S, "mode=offline"],
-                                     ["Answering", question_seconds(dur, ASK_TOKENS * 0.6), "__run_end__ Answering"]], ["your question"])
-        t0 = time.time()
-        raw = ask_model(job, wav, [{"id": "ask", "instruct": q + "\nAnswer in at most four sentences.",
-                                    "max_tokens": ASK_TOKENS}], work, os.path.join(d, "listen.log"), label="Answering")
-        answer = raw.get("ask") or ""
-        if not answer:
-            raise RuntimeError("the listening model returned no text")
-        notes = S.read_json(_notes_path(d), None)
-        if not notes:
-            notes = {"model": MODEL_NAME, "license": LICENSE, "created": time.time(), "depth": "questions only", "song": sid,
-                     "summary": "", "genre": {"primary": "", "sub": [], "fusion": []}, "tempo_feel": "", "instruments": [],
-                     "vocals": "", "mood": [], "structure": "", "production": "", "strengths": [], "weaknesses": [],
-                     "suggestions": [], "checks": [], "unchecked": [], "raw": {}, "qa": []}
-        entry = {"q": q, "a": answer, "t": time.time(), "seconds": round(time.time() - t0, 1)}
-        analysis = S.read_json(os.path.join(d, "analysis.json"))
-        if analysis:   # the same honesty for free answers: flag tempo or key statements that the measurements contradict
-            groove = analysis.get("groove") or {}
-            cs = [check_tempo(v, groove.get("bpm") or analysis.get("score_tempo")) for v in find_bpms(answer)]
-            cs.append(check_key(parse_key(answer), measured_key(analysis)))
-            cs = [c for c in cs if c]
-            if cs:
-                entry["checks"] = cs
-        notes.setdefault("qa", []).append(entry)
-        notes["qa"] = notes["qa"][-50:]
-        S.write_json(_notes_path(d), notes)
-        _add_tool(d, "music_flamingo")
-        job.result = {"song": sid, "answer": answer, "question": q, "seconds": entry["seconds"],
-                      "checks": entry.get("checks") or []}
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    job.tracker = _tracker(job, [["Loading the listening model", LOAD_S, "mode=offline"],
+                                 ["Answering", question_seconds(dur, ASK_TOKENS * 0.6), "__run_end__ Answering"]], ["your question"])
+    t0 = time.time()
+    raw = ask_model(job, wav, [{"id": "ask", "instruct": q + "\nAnswer in at most four sentences.",
+                                "max_tokens": ASK_TOKENS}], work, os.path.join(d, "listen.log"), label="Answering")
+    answer = raw.get("ask") or ""
+    if not answer:
+        raise RuntimeError("the listening model returned no text")
+    notes = S.read_json(_notes_path(d), None)
+    if not notes:
+        notes = {"model": MODEL_NAME, "license": LICENSE, "created": time.time(), "depth": "questions only", "song": sid,
+                 "summary": "", "genre": {"primary": "", "sub": [], "fusion": []}, "tempo_feel": "", "instruments": [],
+                 "vocals": "", "mood": [], "structure": "", "production": "", "strengths": [], "weaknesses": [],
+                 "suggestions": [], "checks": [], "unchecked": [], "raw": {}, "qa": []}
+    entry = {"q": q, "a": answer, "t": time.time(), "seconds": round(time.time() - t0, 1)}
+    analysis = S.read_json(os.path.join(d, "analysis.json"))
+    if analysis:   # the same honesty for free answers: flag tempo or key statements that the measurements contradict
+        groove = analysis.get("groove") or {}
+        cs = [check_tempo(v, groove.get("bpm") or analysis.get("score_tempo")) for v in find_bpms(answer)]
+        cs.append(check_key(parse_key(answer), measured_key(analysis)))
+        cs = [c for c in cs if c]
+        if cs:
+            entry["checks"] = cs
+    notes.setdefault("qa", []).append(entry)
+    notes["qa"] = notes["qa"][-50:]
+    S.write_json(_notes_path(d), notes)
+    _add_tool(sid, "music_flamingo")
+    job.result = {"song": sid, "answer": answer, "question": q, "seconds": entry["seconds"],
+                  "checks": entry.get("checks") or []}
 
 
 def get_notes(q):

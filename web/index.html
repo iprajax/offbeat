@@ -4,10 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OffBeat</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@6..144,300..800&family=Roboto+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,300..600,0..1,0&display=block">
+  <link rel="stylesheet" href="vendor/fonts/fonts.css">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="lab.css">
   <link rel="stylesheet" href="lab2.css">
@@ -56,6 +53,7 @@
     <div class="filters" id="filters" role="group" aria-label="Filters">
       <button class="chip" data-f="fav" aria-pressed="false"><span class="ms">star</span>Fav</button>
       <button class="chip" data-f="yue2" aria-pressed="false">YuE2</button>
+      <button class="chip" data-f="flash" aria-pressed="false">Flash</button>
       <button class="chip" data-f="ace" aria-pressed="false">ACE</button>
       <button class="chip" data-f="checked" aria-pressed="false">Checked</button>
       <button class="chip" data-f="flagged" aria-pressed="false">Flagged</button>
@@ -77,7 +75,7 @@
     <section class="welcome" id="welcome">
       <div class="hero-icon"><span class="ms">graphic_eq</span></div>
       <h1>Write, sing, mix and release — on this Mac.</h1>
-      <p>Two engines: <b>YuE2</b> writes an editable score and sings it; <b>ACE-Step 1.5</b> drafts fast in 50+ languages. No cloud.</p>
+      <p>Three engines: <b>YuE2</b> writes an editable score and sings it, <b>ACE Flash</b> makes songs up to 10 minutes, and <b>ACE-Step 1.5</b> drafts fast in 50+ languages. No cloud.</p>
       <ol class="steps">
         <li><span class="ms">auto_awesome</span><div><b>Create</b><small>Prompt builder → style + lyrics → a full song. Or write the score first and edit it.</small></div></li>
         <li><span class="ms">select</span><div><b>Arrange</b><small>Drag a region on the waveform to replace, repaint or extend it. Synced lyrics, loop flags, stems.</small></div></li>
@@ -259,7 +257,7 @@
 
       <section class="lower">
         <div class="lower-main">
-          <nav class="subtabs" role="tablist">
+          <nav class="subtabs" role="tablist" aria-label="Song details">
             <button class="subtab active" data-sub="lyrics" role="tab">Lyrics</button>
             <button class="subtab" data-sub="sheet" role="tab">Score</button>
             <button class="subtab" data-sub="details" role="tab">Details</button>
@@ -275,7 +273,7 @@
 
   <!-- ============================================================== inspector -->
   <aside class="inspector" id="inspector" aria-label="Inspector">
-    <nav class="tabs" role="tablist">
+    <nav class="tabs" role="tablist" aria-label="Tools">
       <button class="tab active" data-tab="create" role="tab"><span class="ms">auto_awesome</span>Create</button>
       <button class="tab" data-tab="score" role="tab"><span class="ms">music_note</span>Score</button>
       <button class="tab" data-tab="cover" role="tab"><span class="ms">mic</span>Cover</button>
@@ -289,7 +287,8 @@
       <div class="field">
         <div class="seg engine-seg" id="engineSeg" role="radiogroup" aria-label="Engine">
           <button data-v="yue2"><b>YuE2</b><small>score-first · editable</small></button>
-          <button data-v="ace"><b>ACE-Step 1.5</b><small>fast · 50+ languages</small></button>
+          <button data-v="flash"><b>ACE Flash</b><small>newest · up to 10 min</small></button>
+          <button data-v="ace"><b>ACE-Step 1.5</b><small>drafts · 50+ languages</small></button>
         </div>
         <div class="engine-note" id="engineNote"></div>
       </div>
@@ -344,28 +343,30 @@
         <div class="lyr-lab" id="lyrLab"></div>
       </div>
 
-      <div class="yue-only field">
+      <div class="field" data-for="yue2 flash">
         <div class="label-row"><label>Songwriting</label><span class="hint" id="cotHint"></span></div>
-        <div class="seg small" id="cotSeg"><button data-v="full">Full score</button><button data-v="melody">Melody</button><button data-v="off">Direct</button></div>
+        <div class="seg small" id="cotSeg"><button data-v="full">Full score</button><button data-v="melody" data-for="yue2">Melody</button><button data-v="off">Direct</button></div>
       </div>
-      <div class="row2 yue-only">
+      <div class="row2" data-for="yue2">
         <div class="field"><div class="label-row"><label>Length</label></div>
           <div class="seg small" id="lenSeg"><button data-v="30">30 s</button><button data-v="60">1 m</button><button data-v="120">2 m</button><button data-v="180">3 m</button><button data-v="0">Full</button></div></div>
         <div class="field"><div class="label-row"><label>Quality</label></div>
           <div class="seg small" id="qualSeg"><button data-v="8" title="8 acoustic steps">Fast</button><button data-v="16" title="16 acoustic steps">High</button><button data-v="32" title="32 steps — the official setting">Studio</button></div></div>
       </div>
 
-      <div class="ace-only field">
+      <div class="field stacked" data-for="ace flash">
         <div class="row2">
           <label class="stack">Sung language<select id="aceLang"></select></label>
           <label class="stack">Duration <span class="mono" id="aceDurVal"></span><input type="range" id="aceDur" min="10" max="240" step="5"></label>
         </div>
-        <div class="dropzone small" id="refDrop">
+        <div class="field" data-for="flash"><div class="label-row"><label>Quality</label><span class="hint">High adds a third pass per token</span></div>
+          <div class="seg small" id="depthSeg"><button data-v="2">Standard</button><button data-v="3">High</button></div></div>
+        <div class="dropzone small" id="refDrop" data-for="ace">
           <span class="ms">graphic_eq</span>
           <div><b>Reference audio</b> — timbre &amp; style, not a voice clone. Drop a file or <label class="link">browse<input type="file" id="refFile" accept="audio/*" hidden></label></div>
           <div class="ref-name" id="refName"></div>
         </div>
-        <label class="stack">Negative prompt<input type="text" id="aceNeg" placeholder="e.g. distorted, off-key, muffled"></label>
+        <label class="stack" data-for="ace">Negative prompt<input type="text" id="aceNeg" placeholder="e.g. distorted, off-key, muffled"></label>
       </div>
 
       <div class="row2">
@@ -388,9 +389,9 @@
 
       <details class="card advanced" id="advanced">
         <summary><span class="ms">tune</span>Advanced</summary>
-        <div class="adv-grid yue-only">
+        <div class="adv-grid" data-for="yue2">
           <div class="span2 follow-row">
-            <label class="switch"><input type="checkbox" id="followWords"><span></span></label>
+            <label class="switch"><input type="checkbox" id="followWords" aria-label="Follow the words"><span></span></label>
             <div><b>Follow the words more</b><small>sets guidance 1.2 — stronger lyric adherence</small></div>
           </div>
           <label>Guidance (CFG)<input type="number" id="guidance" step="0.05" min="0" max="20" placeholder="auto (1.0)"></label>
@@ -421,7 +422,16 @@
           <label>Top-k<input type="number" id="semantic_top_k" step="1" placeholder="100"></label>
           <label>Repetition penalty<input type="number" id="semantic_repetition_penalty" step="0.01" placeholder="1.2"></label>
         </div>
-        <div class="adv-grid ace-only">
+        <div class="adv-grid" data-for="flash">
+          <label>Model<select id="flashModel"></select></label>
+          <div class="toggles">
+            <label class="check"><input type="checkbox" id="flashCheck"> Auto check <small>score each take</small></label>
+            <label class="check"><input type="checkbox" id="flashGpu"> GPU decoder <small>reference quality, about 1.5× slower</small></label>
+          </div>
+          <label>LoRA<select id="flashLora"></select></label>
+          <label>Scale <span class="mono" id="flashLoraScaleVal"></span><input type="range" id="flashLoraScale" min="0" max="2" step="0.05"></label>
+        </div>
+        <div class="adv-grid" data-for="ace">
           <label>ACE LoRA<select id="aceLora"></select></label>
           <label>Scale <span class="mono" id="aceLoraScaleVal"></span><input type="range" id="aceLoraScale" min="0" max="2" step="0.05"></label>
         </div>
@@ -433,7 +443,7 @@
 
       <div class="actions sticky">
         <div class="estimate mono" id="estimate"></div>
-        <button class="btn tonal yue-only" id="planBtn" title="Write the score only — edit it before rendering"><span class="ms">edit_note</span>Score first</button>
+        <button class="btn tonal" data-for="yue2 flash" id="planBtn" title="Write the score only — edit it before rendering"><span class="ms">edit_note</span>Score first</button>
         <button class="btn filled" id="createBtn" title="⌘↵"><span class="ms">play_arrow</span>Create song</button>
       </div>
     </div>
@@ -526,6 +536,10 @@
       <div class="field">
         <div class="label-row"><label for="coverStyle">New style</label><button class="text-btn" id="coverFromBuilder" title="Use the Create tab's style line"><span class="ms">input</span>From Create</button></div>
         <textarea id="coverStyle" rows="3" placeholder="Jazz-funk, warm lead vocal, Rhodes piano, electric bass, tight drums"></textarea>
+      </div>
+      <div class="field" id="coverEngField">
+        <div class="label-row"><label>Sung by</label></div>
+        <div class="seg small" id="coverEngSeg"><button data-v="yue2">YuE2</button><button data-v="flash">ACE Flash</button></div>
       </div>
       <div class="actions sticky">
         <span class="grow"></span>
@@ -662,6 +676,8 @@
   <footer class="dock" id="dock" aria-label="Job queue">
     <div class="dock-head"><span class="ms">queue_music</span><b>Queue</b><span class="mono" id="queueCount"></span></div>
     <div class="jobs" id="jobs" aria-live="polite"></div>
+    <!-- the Flash licence asks for this link on the screen where songs are made, always visible -->
+    <a class="credit" href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>
   </footer>
 </div>
 
@@ -678,6 +694,7 @@
       <h3>How the studio works</h3>
       <ul>
         <li><b>YuE2</b> writes an ABC <b>score</b> (melody, chords, sections), sings it as semantic tokens (25 per second), renders acoustics and decodes 48 kHz stereo. Remakes, region replace and extend reuse the saved tokens.</li>
+        <li><b>ACE Music v1 Flash</b> makes songs up to 10 minutes in 30 languages, with an editable score or straight to audio. It writes the same tokens as YuE2, so YuE2 can redo, replace, extend or re-render its songs. Built with <a href="https://acemusic.ai" target="_blank" rel="noopener">ACE Music</a>; selling is free up to US$500,000 yearly revenue.</li>
         <li><b>ACE-Step 1.5</b> drafts fast (≈ 16 s + 1 s per second of audio), sings 50+ languages, takes a reference recording for timbre, and repaints or extends any audio. MIT licence.</li>
         <li><b>Regions</b>: drag on the waveform; edges snap to sections. Replace (YuE2, experimental), Repaint (ACE-Step), Redo from the playhead, Extend.</li>
         <li><b>QC</b>: each take is checked — length, ending, dropouts, peaks, vocals per section, lyric match, loops. A flagged loop can be fixed from that point.</li>

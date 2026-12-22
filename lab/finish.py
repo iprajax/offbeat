@@ -1,7 +1,8 @@
 """Finishing tools: "air" adds generated highs above a crossover (the mix below it stays untouched), and "extract"
 pulls one described sound ("just the sitar") out of a song as an extra stem. Contract: docs/LAB.md section 8;
 how-to and measurements: docs/lab/finish.md."""
-import json, math, os, re, shutil, subprocess, time
+import json, math, os, re, subprocess, time
+from concurrent.futures import ThreadPoolExecutor
 
 S = None
 
@@ -142,7 +143,9 @@ def parse_anchors(raw):
         try:
             raw = json.loads(raw)
         except ValueError:
-            raise ValueError('anchors must look like [["+", 0.5, 2.0], ["-", 3.0, 4.0]]')
+            raw = 0
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError('anchors must look like [["+", 0.5, 2.0], ["-", 3.0, 4.0]]')
     out = []
     for a in raw:
         if not (isinstance(a, (list, tuple)) and len(a) == 3 and a[0] in ("+", "-")):
@@ -231,13 +234,12 @@ def _delta(a, b):
     return None if (a is None or b is None) else round(b - a, 1)
 
 
-def _add_tool(d, key):
-    """Record a tool on the song (read-modify-write of meta.json touching only tools_used)."""
-    mp = os.path.join(d, "meta.json")
-    meta = S.read_json(mp)
-    if meta is not None and key not in (meta.get("tools_used") or []):
-        meta["tools_used"] = (meta.get("tools_used") or []) + [key]
-        S.write_json(mp, meta)
+def _add_tool(sid, key):
+    """Record a tool on the song."""
+    def add(meta):
+        if key not in (meta.get("tools_used") or []):
+            meta["tools_used"] = (meta.get("tools_used") or []) + [key]
+    S.update_meta(sid, add)
 
 
 # ---- air ----------------------------------------------------------------------------------------------------------
@@ -367,109 +369,107 @@ def job_air(job):
     rate = pick_rate(xo)
     dur = S.audiolab.duration(src)
     t_start = time.time()
-    work = os.path.join(S.SONGS, ".work-" + job.id)
-    os.makedirs(work, exist_ok=True)
+    work = job.scratch(os.path.join(S.SONGS, ".work-" + job.id))
     log_path = os.path.join(d, "air.log")
     if os.path.exists(log_path):
         os.remove(log_path)
-    try:
-        orig = os.path.join(work, "orig.wav")
-        _ff(["-y", "-i", src, "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le", orig], "decoding the song")
-        n48 = _nsamples(orig)
-        mode, side_rel = _stereo_mode(orig, want)
-        cdir, cflac, cjson = _cache_paths(d, rate, mode, seed)
-        st = os.stat(src)
-        key = {"size": st.st_size, "mtime": int(st.st_mtime), "rate": rate, "mode": mode, "seed": seed, "opts": SR_OPTS,
-               "chunk": [CHUNK_S, OVERLAP_S]}
-        cached = os.path.exists(cflac) and (S.read_json(cjson, {}) or {}).get("key") == key
-        passes = 1 if mode == "mid" else 2
-        gen_s = 0 if cached else SR_LOAD_S + dur * passes * SR_RTF
-        job.tracker = _tracker(job, [["Preparing", 4, "__prepared__"],
-                                     ["Generating highs", max(1, gen_s), "__run_end__ Generating highs"],
-                                     ["Blending", 6 + dur * 0.06, "__blended__"],
-                                     ["Mastering and measuring", 12 + dur * 0.25, None]], "Generating highs", 0)
-        job.tracker.line("__prepared__")
-        if job.cancel:
-            raise S.Cancelled()
-        chans = ["M"] if mode == "mid" else ["L", "R"]
-        gen_seconds = 0.0
-        if cached:
-            job.detail = "using the highs generated earlier"
-            full = {}
-            for i, ch in enumerate(chans):
-                full[ch] = os.path.join(work, "gen%s.wav" % ch)
-                _ff(["-y", "-i", cflac, "-af", "pan=mono|c0=c%d,apad=whole_len=%d,atrim=end_sample=%d" % (i, n48, n48),
-                     "-c:a", "pcm_f32le", full[ch]], "reading the cached highs")
+    orig = os.path.join(work, "orig.wav")
+    _ff(["-y", "-i", src, "-ar", "48000", "-ac", "2", "-c:a", "pcm_f32le", orig], "decoding the song")
+    n48 = _nsamples(orig)
+    mode, side_rel = _stereo_mode(orig, want)
+    cdir, cflac, cjson = _cache_paths(d, rate, mode, seed)
+    st = os.stat(src)
+    key = {"size": st.st_size, "mtime": int(st.st_mtime), "rate": rate, "mode": mode, "seed": seed, "opts": SR_OPTS,
+           "chunk": [CHUNK_S, OVERLAP_S]}
+    cached = os.path.exists(cflac) and (S.read_json(cjson, {}) or {}).get("key") == key
+    passes = 1 if mode == "mid" else 2
+    gen_s = 0 if cached else SR_LOAD_S + dur * passes * SR_RTF
+    job.tracker = _tracker(job, [["Preparing", 4, "__prepared__"],
+                                 ["Generating highs", max(1, gen_s), "__run_end__ Generating highs"],
+                                 ["Blending", 6 + dur * 0.06, "__blended__"],
+                                 ["Mastering and measuring", 6 + dur * 0.06, None]], "Generating highs", 0)
+    job.tracker.line("__prepared__")
+    if job.cancel:
+        raise S.Cancelled()
+    chans = ["M"] if mode == "mid" else ["L", "R"]
+    gen_seconds = 0.0
+    if cached:
+        job.detail = "using the highs generated earlier"
+        full = {}
+        for i, ch in enumerate(chans):
+            full[ch] = os.path.join(work, "gen%s.wav" % ch)
+            _ff(["-y", "-i", cflac, "-af", "pan=mono|c0=c%d,apad=whole_len=%d,atrim=end_sample=%d" % (i, n48, n48),
+                 "-c:a", "pcm_f32le", full[ch]], "reading the cached highs")
+    else:
+        t0 = time.time()
+        full = _generate_highs(job, orig, work, rate, mode, seed, log_path, n48)
+        gen_seconds = time.time() - t0
+        os.makedirs(cdir, exist_ok=True)
+        if len(chans) == 2:
+            _ff(["-y", "-i", full["L"], "-i", full["R"], "-filter_complex",
+                 "[0:a][1:a]join=inputs=2:channel_layout=stereo[o]", "-map", "[o]", "-c:a", "flac", "-sample_fmt", "s32",
+                 cflac], "caching the highs")
         else:
-            t0 = time.time()
-            full = _generate_highs(job, orig, work, rate, mode, seed, log_path, n48)
-            gen_seconds = time.time() - t0
-            os.makedirs(cdir, exist_ok=True)
-            if len(chans) == 2:
-                _ff(["-y", "-i", full["L"], "-i", full["R"], "-filter_complex",
-                     "[0:a][1:a]join=inputs=2:channel_layout=stereo[o]", "-map", "[o]", "-c:a", "flac", "-sample_fmt", "s32",
-                     cflac], "caching the highs")
-            else:
-                _ff(["-y", "-i", full["M"], "-c:a", "flac", "-sample_fmt", "s32", cflac], "caching the highs")
-            S.write_json(cjson, {"key": key, "created": time.time(), "seconds": round(gen_seconds, 1)})
-        job.tracker.line("__run_end__ Generating highs")
-        if job.cancel:
-            raise S.Cancelled()
+            _ff(["-y", "-i", full["M"], "-c:a", "flac", "-sample_fmt", "s32", cflac], "caching the highs")
+        S.write_json(cjson, {"key": key, "created": time.time(), "seconds": round(gen_seconds, 1)})
+    job.tracker.line("__run_end__ Generating highs")
+    if job.cancel:
+        raise S.Cancelled()
 
-        job.detail = "blending above %.1f kHz" % (xo / 1000.0)
-        mix = os.path.join(work, "mix.wav")
-        match, natural, gain = blend(orig, full, mode, xo, rate, amount, mix, work)
-        hp = hp_filter(xo)
-        null_db = null_test(mix, orig, xo)
-        if null_db is None or null_db > NULL_LIMIT_DB:
-            raise RuntimeError("null test failed: the mix below %d Hz changed (%s dB, limit %.0f dB)" % (xo, null_db, NULL_LIMIT_DB))
-        job.tracker.line("__blended__")
-        if job.cancel:
-            raise S.Cancelled()
+    job.detail = "blending above %.1f kHz" % (xo / 1000.0)
+    mix = os.path.join(work, "mix.wav")
+    match, natural, gain = blend(orig, full, mode, xo, rate, amount, mix, work)
+    hp = hp_filter(xo)
+    null_db = null_test(mix, orig, xo)
+    if null_db is None or null_db > NULL_LIMIT_DB:
+        raise RuntimeError("null test failed: the mix below %d Hz changed (%s dB, limit %.0f dB)" % (xo, null_db, NULL_LIMIT_DB))
+    job.tracker.line("__blended__")
+    if job.cancel:
+        raise S.Cancelled()
 
-        job.detail = "mastering"
-        before_l = S.audiolab.loudness(orig)
-        target = p.get("target")
-        if target in (None, ""):
-            target = before_l["i"] if before_l["i"] is not None else -14.0
-        out = os.path.join(work, "air.wav")
-        mres = S.audiolab.master(mix, out, preset, target, log=S.log)
-        job.detail = "measuring"
-        names = S.audiolab.BAND_NAMES
-        b0, b_mix, b1 = S.audiolab.bands(orig), S.audiolab.bands(mix), S.audiolab.bands(out)
-        fold = "pan=mono|c0=0.5*c0+0.5*c1"
-        m0, m1 = _bands(orig, fold), _bands(mix, fold)
-        hi = [i for i, n in enumerate(names) if n in ("Brilliance", "Air")]
-        c0, c1 = S.audiolab.correlation(orig), S.audiolab.correlation(mix)
-        mono = {"corr_before": c0[0], "corr_after": c1[0], "corr_min_before": c0[1], "corr_min_after": c1[1],
-                "highs_corr_before": _phase(orig, hp), "highs_corr_after": _phase(mix, hp),
-                "lift_in_mono_db": dict((names[i], _delta(m0[i], m1[i])) for i in hi)}
-        report = {"amount": amount, "crossover_hz": xo, "model_input_rate": rate, "stereo": mode, "side_vs_mid_db": side_rel,
-                  "seed": seed, "sampler": SR_OPTS, "cached_highs": bool(cached), "band_names": names,
-                  "bands_before": b0, "bands_after": b1, "bands_before_master": b_mix,
-                  "lift_db": dict((names[i], _delta(b0[i], b_mix[i])) for i in hi),
-                  "null_db": null_db, "null_limit_db": NULL_LIMIT_DB, "null_ok": True,
-                  "null_after_master_db": (null_test(out, orig, xo, mres["passes"][-1]["gain"])
-                                           if preset == "transparent" else None),
-                  "level_match_db": match, "highs_above_crossover": natural, "added_gain_db": round(gain, 2), "mono": mono,
-                  "master": {"preset": preset, "target": mres["target"], "lufs": mres["meters"].get("lufs"),
-                             "true_peak": mres["meters"].get("true_peak"), "gain": mres["passes"][-1]["gain"]},
-                  "lufs_before": before_l["i"], "generate_seconds": round(gen_seconds, 1)}
-        title = "%s · air" % (pm.get("title") or "song")
-        extra = {"tools_used": sorted(set((pm.get("tools_used") or []) + ["universr"])),
-                 "edits": [{"t": time.time(), "what": "air: highs above %.1f kHz generated with UniverSR, amount %.2f, "
-                                                        "%s master at %.1f LUFS" % (xo / 1000.0, amount, preset, mres["target"])}],
-                 "air": {k: report[k] for k in ("amount", "crossover_hz", "stereo", "null_db", "lift_db")}}
-        if p.get("project"):
-            extra["project"] = p["project"]
-        new = S.derive_song(job, sid, out, title, kind="air", note=AIR_NOTE % (xo / 1000.0, amount), extra=extra)
-        nd = S.song_dir(new)
-        report["seconds"] = round(time.time() - t_start, 1)
-        S.write_json(os.path.join(nd, "air.json"), report)
-        S.write_json(os.path.join(nd, "meters.json"), mres["meters"])
-        job.result = dict(report, song=new)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    job.detail = "mastering"
+    before_l = S.audiolab.loudness(orig)
+    target = p.get("target")
+    if target in (None, ""):
+        target = before_l["i"] if before_l["i"] is not None else -14.0
+    out = os.path.join(work, "air.wav")
+    mres = S.audiolab.master(mix, out, preset, target, log=S.log)
+    job.detail = "measuring"
+    names = S.audiolab.BAND_NAMES
+    fold = "pan=mono|c0=0.5*c0+0.5*c1"
+    with ThreadPoolExecutor(5) as pool:                        # about 40 ffmpeg passes that do not depend on each other
+        runs = [pool.submit(*c) for c in (
+            (S.audiolab.bands, orig), (S.audiolab.bands, mix), (S.audiolab.bands, out), (_bands, orig, fold), (_bands, mix, fold),
+            (S.audiolab.correlation, orig), (S.audiolab.correlation, mix), (_phase, orig, hp), (_phase, mix, hp),
+            (null_test, out, orig, xo, mres["passes"][-1]["gain"]))]
+    b0, b_mix, b1, m0, m1, c0, c1, p0, p1, null_after = [r.result() for r in runs]
+    hi = [i for i, n in enumerate(names) if n in ("Brilliance", "Air")]
+    mono = {"corr_before": c0[0], "corr_after": c1[0], "corr_min_before": c0[1], "corr_min_after": c1[1],
+            "highs_corr_before": p0, "highs_corr_after": p1,
+            "lift_in_mono_db": dict((names[i], _delta(m0[i], m1[i])) for i in hi)}
+    report = {"amount": amount, "crossover_hz": xo, "model_input_rate": rate, "stereo": mode, "side_vs_mid_db": side_rel,
+              "seed": seed, "sampler": SR_OPTS, "cached_highs": bool(cached), "band_names": names,
+              "bands_before": b0, "bands_after": b1, "bands_before_master": b_mix,
+              "lift_db": dict((names[i], _delta(b0[i], b_mix[i])) for i in hi),
+              "null_db": null_db, "null_limit_db": NULL_LIMIT_DB, "null_ok": True,
+              "null_after_master_db": null_after if preset == "transparent" else None,
+              "level_match_db": match, "highs_above_crossover": natural, "added_gain_db": round(gain, 2), "mono": mono,
+              "master": {"preset": preset, "target": mres["target"], "lufs": mres["meters"].get("lufs"),
+                         "true_peak": mres["meters"].get("true_peak"), "gain": mres["passes"][-1]["gain"]},
+              "lufs_before": before_l["i"], "generate_seconds": round(gen_seconds, 1)}
+    title = "%s · air" % (pm.get("title") or "song")
+    extra = {"tools_used": sorted(set((pm.get("tools_used") or []) + ["universr"])),
+             "edits": [{"t": time.time(), "what": "air: highs above %.1f kHz generated with UniverSR, amount %.2f, "
+                                                    "%s master at %.1f LUFS" % (xo / 1000.0, amount, preset, mres["target"])}],
+             "air": {k: report[k] for k in ("amount", "crossover_hz", "stereo", "null_db", "lift_db")}}
+    if p.get("project"):
+        extra["project"] = p["project"]
+    new = S.derive_song(job, sid, out, title, kind="air", note=AIR_NOTE % (xo / 1000.0, amount), extra=extra)
+    nd = S.song_dir(new)
+    report["seconds"] = round(time.time() - t_start, 1)
+    S.write_json(os.path.join(nd, "air.json"), report)
+    S.write_json(os.path.join(nd, "meters.json"), mres["meters"])
+    job.result = dict(report, song=new)
 
 
 # ---- extract ------------------------------------------------------------------------------------------------------
@@ -514,74 +514,70 @@ def job_extract(job):
     name = "x-" + slug
     dur = S.audiolab.duration(src)
     t_start = time.time()
-    work = os.path.join(S.SONGS, ".work-" + job.id)
-    os.makedirs(work, exist_ok=True)
+    work = job.scratch(os.path.join(S.SONGS, ".work-" + job.id))
     log_path = os.path.join(d, "extract.log")
     if os.path.exists(log_path):
         os.remove(log_path)
-    try:
-        mono = os.path.join(work, "mono.wav")
-        _ff(["-y", "-i", src, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s24le", mono], "decoding the song")
-        n48 = _nsamples(mono)
-        plan = chunk_plan(n48, 48000, SAM_CHUNK_S, SAM_OVERLAP_S, SAM_MIN_TAIL_S)
-        job.tracker = _tracker(job, [["Preparing", 3, "__prepared__"],
-                                     ["Pulling out the sound", SAM_LOAD_S + dur * SAM_RTF, "__run_end__ Pulling out the sound"],
-                                     ["Saving", 4, None]], "Pulling out the sound", len(plan))
-        seq = []
-        for i, (s, n) in enumerate(plan):
-            f = os.path.join(work, "in%03d.wav" % i)
-            _ff(["-y", "-i", mono, "-af", "atrim=start_sample=%d:end_sample=%d,asetpts=PTS-STARTPTS" % (s, s + n),
-                 "-c:a", "pcm_s24le", f], "cutting parts")
-            opts = {"seed": str(seed)}
-            if anchors:
-                t0, t1 = s / 48000.0, (s + n) / 48000.0
-                local = [[a[0], round(max(a[1], t0) - t0, 3), round(min(a[2], t1) - t0, 3)] for a in anchors
-                         if a[2] > t0 and a[1] < t1]
-                local = [a for a in local if a[2] - a[1] > 0.02]
-                if local:
-                    opts["anchors"] = json.dumps(local)
-            seq.append({"id": "p%03d" % i, "audio": f, "text": prompt, "options": opts})
-        seq_path = os.path.join(work, "sequence.json")
-        S.write_json(seq_path, seq)
-        gen = os.path.join(work, "out")
-        os.makedirs(gen, exist_ok=True)
-        job.tracker.line("__prepared__")
-        S.run_cli(job, S.tool_args("sam_audio", _model(SAM_FILE), "s2s") + ["--request-sequence", seq_path, "--out-dir", gen,
-                                                                           "--out-format", "pcm24"],
-                  "Pulling out the sound", log_path)
-        sd = os.path.join(d, "stems")
-        os.makedirs(sd, exist_ok=True)
-        entry = {"name": name, "prompt": prompt, "file": name + ".wav", "created": time.time(), "anchors": anchors,
-                 "seed": seed, "channels": 1, "sample_rate": 48000}
-        for kind, fname in (("target", name + ".wav"), ("residual", name + "-residual.wav")):
-            files = [_find_output(gen, "p%03d" % i, kind) for i in range(len(plan))]
-            tmp = os.path.join(work, kind + ".wav")
-            _stitch(files, [n for _, n in plan], int(SAM_OVERLAP_S * 48000), "tri", tmp,
-                    post="apad=whole_len=%d,atrim=end_sample=%d" % (n48, n48), what="joining the parts")
-            _ff(["-y", "-i", tmp, "-c:a", "pcm_s16le", os.path.join(sd, fname)], "saving the stem")
-        entry["residual"] = name + "-residual.wav"
-        st = S.audiolab.stats(os.path.join(sd, entry["file"]))
-        rs = S.audiolab.stats(os.path.join(sd, entry["residual"]))
-        mix_rms = _rms(mono)
-        entry.update({"rms_db": None if st["rms"] is None else round(st["rms"], 1),
-                      "peak_db": None if st["peak"] is None else round(st["peak"], 1),
-                      "residual_rms_db": None if rs["rms"] is None else round(rs["rms"], 1),
-                      "mix_rms_db": None if mix_rms is None else round(mix_rms, 1),
-                      "duration": round(n48 / 48000.0, 2), "seconds": round(time.time() - t_start, 1)})
-        entry["silent"] = entry["rms_db"] is None or entry["rms_db"] < -60
-        entry["profile_db"], entry["profile_step_s"] = _profile(os.path.join(sd, entry["file"])), PROFILE_S
-        entry.update(activity(entry["profile_db"]))
-        idx = [e for e in (S.read_json(_index_path(d), []) or []) if e.get("name") != name]
-        idx.append(entry)
-        S.write_json(_index_path(d), idx)
-        _add_tool(d, "sam_audio")
-        job.result = {"song": sid, "stem": name, "prompt": prompt, "rms_db": entry["rms_db"], "peak_db": entry["peak_db"],
-                      "residual_rms_db": entry["residual_rms_db"], "mix_rms_db": entry["mix_rms_db"],
-                      "silent": entry["silent"], "active_share": entry["active_share"],
-                      "active_from": entry["active_from"], "url": "/files/songs/%s/stems/%s" % (sid, entry["file"]),
-                      "seconds": entry["seconds"]}
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    mono = os.path.join(work, "mono.wav")
+    _ff(["-y", "-i", src, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s24le", mono], "decoding the song")
+    n48 = _nsamples(mono)
+    plan = chunk_plan(n48, 48000, SAM_CHUNK_S, SAM_OVERLAP_S, SAM_MIN_TAIL_S)
+    job.tracker = _tracker(job, [["Preparing", 3, "__prepared__"],
+                                 ["Pulling out the sound", SAM_LOAD_S + dur * SAM_RTF, "__run_end__ Pulling out the sound"],
+                                 ["Saving", 4, None]], "Pulling out the sound", len(plan))
+    seq = []
+    for i, (s, n) in enumerate(plan):
+        f = os.path.join(work, "in%03d.wav" % i)
+        _ff(["-y", "-i", mono, "-af", "atrim=start_sample=%d:end_sample=%d,asetpts=PTS-STARTPTS" % (s, s + n),
+             "-c:a", "pcm_s24le", f], "cutting parts")
+        opts = {"seed": str(seed)}
+        if anchors:
+            t0, t1 = s / 48000.0, (s + n) / 48000.0
+            local = [[a[0], round(max(a[1], t0) - t0, 3), round(min(a[2], t1) - t0, 3)] for a in anchors
+                     if a[2] > t0 and a[1] < t1]
+            local = [a for a in local if a[2] - a[1] > 0.02]
+            if local:
+                opts["anchors"] = json.dumps(local)
+        seq.append({"id": "p%03d" % i, "audio": f, "text": prompt, "options": opts})
+    seq_path = os.path.join(work, "sequence.json")
+    S.write_json(seq_path, seq)
+    gen = os.path.join(work, "out")
+    os.makedirs(gen, exist_ok=True)
+    job.tracker.line("__prepared__")
+    S.run_cli(job, S.tool_args("sam_audio", _model(SAM_FILE), "s2s") + ["--request-sequence", seq_path, "--out-dir", gen,
+                                                                       "--out-format", "pcm24"],
+              "Pulling out the sound", log_path)
+    sd = os.path.join(d, "stems")
+    os.makedirs(sd, exist_ok=True)
+    entry = {"name": name, "prompt": prompt, "file": name + ".wav", "created": time.time(), "anchors": anchors,
+             "seed": seed, "channels": 1, "sample_rate": 48000}
+    for kind, fname in (("target", name + ".wav"), ("residual", name + "-residual.wav")):
+        files = [_find_output(gen, "p%03d" % i, kind) for i in range(len(plan))]
+        tmp = os.path.join(work, kind + ".wav")
+        _stitch(files, [n for _, n in plan], int(SAM_OVERLAP_S * 48000), "tri", tmp,
+                post="apad=whole_len=%d,atrim=end_sample=%d" % (n48, n48), what="joining the parts")
+        _ff(["-y", "-i", tmp, "-c:a", "pcm_s16le", os.path.join(sd, fname)], "saving the stem")
+    entry["residual"] = name + "-residual.wav"
+    st = S.audiolab.stats(os.path.join(sd, entry["file"]))
+    rs = S.audiolab.stats(os.path.join(sd, entry["residual"]))
+    mix_rms = _rms(mono)
+    entry.update({"rms_db": None if st["rms"] is None else round(st["rms"], 1),
+                  "peak_db": None if st["peak"] is None else round(st["peak"], 1),
+                  "residual_rms_db": None if rs["rms"] is None else round(rs["rms"], 1),
+                  "mix_rms_db": None if mix_rms is None else round(mix_rms, 1),
+                  "duration": round(n48 / 48000.0, 2), "seconds": round(time.time() - t_start, 1)})
+    entry["silent"] = entry["rms_db"] is None or entry["rms_db"] < -60
+    entry["profile_db"], entry["profile_step_s"] = _profile(os.path.join(sd, entry["file"])), PROFILE_S
+    entry.update(activity(entry["profile_db"]))
+    idx = [e for e in (S.read_json(_index_path(d), []) or []) if e.get("name") != name]
+    idx.append(entry)
+    S.write_json(_index_path(d), idx)
+    _add_tool(sid, "sam_audio")
+    job.result = {"song": sid, "stem": name, "prompt": prompt, "rms_db": entry["rms_db"], "peak_db": entry["peak_db"],
+                  "residual_rms_db": entry["residual_rms_db"], "mix_rms_db": entry["mix_rms_db"],
+                  "silent": entry["silent"], "active_share": entry["active_share"],
+                  "active_from": entry["active_from"], "url": "/files/songs/%s/stems/%s" % (sid, entry["file"]),
+                  "seconds": entry["seconds"]}
 
 
 def _find_output(gen, rid, kind):

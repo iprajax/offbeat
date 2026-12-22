@@ -8,7 +8,7 @@ Run through uv (lab/insight.py does this):
   uv run --python 3.12 --with numpy python tools/insight_features.py map <in.json> <out.json>
       in: {"ids": [...], "X": [[...], ...]} -> out: {"ids", "xy": [[x, y]], "explained": [r1, r2]}
 Each analysed song is written as one JSON file (shape in docs/lab/insight.md). Stdout: one JSON line per song."""
-import json, math, subprocess, sys, time
+import json, math, shutil, subprocess, sys, time
 
 import numpy as np
 
@@ -16,6 +16,7 @@ VERSION = 4
 SR = 22050
 HOP = 512
 NFFT = 4096
+FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 FPS = SR / float(HOP)
 BANDS = [(20, 60), (60, 250), (250, 500), (500, 2000), (2000, 6000), (6000, 14000)]   # audiolab bands (Air is above SR/2)
 NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -25,7 +26,7 @@ KK_MIN = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3
 
 
 def load(path):
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
+    raw = subprocess.run([FFMPEG, "-v", "error", "-i", path, "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"],
                          capture_output=True).stdout
     x = np.frombuffer(raw, dtype=np.float32).astype(np.float64)
     if x.size < SR:
@@ -331,6 +332,8 @@ def chords_from_chroma(chroma_b, bass_b, energy_b, change_pen=0.18, key=None, ke
 
 def key_of(chroma_b, weight):
     v = (l2(chroma_b) * weight[:, None]).sum(0)
+    if v.std() == 0:                                     # silence has no key: every score is 0, not NaN
+        return [(0.0, r, m) for r in range(12) for m in ("major", "minor")]
     out = []
     for r in range(12):
         for mode, prof in (("major", KK_MAJ), ("minor", KK_MIN)):
@@ -515,7 +518,7 @@ def do_map(src, dst):
         X = (X - X.mean(0)) / (X.std(0) + 1e-9)
         U, s, Vt = np.linalg.svd(X, full_matrices=False)
         xy = U[:, :2] * s[:2]
-        ev = list((s[:2] ** 2) / (s ** 2).sum())
+        ev = list((s[:2] ** 2) / ((s ** 2).sum() or 1.0))
         xy = xy / (np.abs(xy).max(0) + 1e-9)
     json.dump({"ids": d["ids"], "xy": [[round(float(a), 4), round(float(b), 4)] for a, b in xy],
                "explained": [round(float(e), 3) for e in ev]}, open(dst, "w"))

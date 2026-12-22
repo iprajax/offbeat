@@ -334,8 +334,11 @@ def select(plan, sr):
     k = np.hanning(2 * ramp + 1)
     k /= k.sum()
     for c, x in enumerate(copies):
-        g = (sample_idx == c).astype(np.float32)
-        g = np.convolve(g, k, mode="same").astype(np.float32)     # smooth gate: raised-cosine switch
+        on = np.concatenate([[False], sample_idx == c, [False]]).astype(np.int8)
+        turns = np.zeros(n + 2 * ramp + 1)
+        for i in np.flatnonzero(np.diff(on)):                     # smooth gate: a raised-cosine ramp at every switch
+            turns[i:i + 2 * ramp + 1] += k if on[i + 1] else -k
+        g = np.cumsum(turns)[ramp:ramp + n].astype(np.float32)
         m = min(len(x), n)
         out[:m] += x[:m] * g[:m]
     return out

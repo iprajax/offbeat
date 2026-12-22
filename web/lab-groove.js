@@ -38,8 +38,9 @@ async function grooveShow(force) {
   const sid = m.id;
   await Promise.all([kitsLoad(force), grooveTemplates(force)]);
   if (!S.cur || S.cur.id !== sid || EMO.view !== "groove") return;
-  GRV.bpm = await songBpm(m);
+  const bpm = await songBpm(m);
   if (!S.cur || S.cur.id !== sid) return;
+  GRV.bpm = bpm;
   renderKits(); renderTransplant(); renderCandy(); renderLayer(); labTick();
 }
 
@@ -146,7 +147,7 @@ function renderTransplant(gridOnly) {
   const o = t => `<option value="${esc(t.id)}" ${String(t.id) === String(GRV.tpl) ? "selected" : ""}>${esc(t.name || t.id)}${t.bpm ? " · " + Math.round(t.bpm) + " BPM" : ""}</option>`;
   const gridHTML = GRV.rows.length ? stepGridHTML(GRV.rows, ratio, GRV.spb) : `<div class="muted">${GRV.tplErr ? esc("Could not load grooves: " + GRV.tplErr) : "No groove selected."}</div>`;
   const swingHTML = `Feel: <b>${swingWords(ratio)}</b> · the off-beats land <b class="mono">${Math.round(ratio * 100)}%</b> of the way through each pair <span class="muted">(50% is straight, 67% is a triplet shuffle)</span>`;
-  if (gridOnly && $("#gGrid")) { $("#gGrid").innerHTML = gridHTML; $("#gSwingText").innerHTML = swingHTML; if (SEQ.run && SEQ.run.pat.owner === "groove") groovePlay(); return; }
+  if (gridOnly && $("#gGrid")) { $("#gGrid").innerHTML = gridHTML; $("#gSwingText").innerHTML = swingHTML; if (gridOnly !== "swing" && SEQ.run && SEQ.run.pat.owner === "groove") groovePlay(); return; }
   if (SEQ.run && SEQ.run.pat.owner === "groove") seqStop();
   card.innerHTML = `<div class="lab-h"><b>Groove transplant</b><span class="muted">keeps the voice and melody, rebuilds drums and bass on another groove</span></div>
     <div class="gt-pick">
@@ -192,7 +193,7 @@ $("#grooveView").addEventListener("change", e => {
 });
 $("#grooveView").addEventListener("input", e => {
   const id = e.target.id, v = Number(e.target.value);
-  if (id === "gSwing") { GRV.swing = v; renderTransplant(true); if (SEQ.run) SEQ.run.pat.swing = v / 100; }
+  if (id === "gSwing") { GRV.swing = v; renderTransplant("swing"); if (SEQ.run) SEQ.run.pat.swing = v / 100; }
   if (id === "gHuman") { GRV.human = v; $("#gHumanVal").textContent = v + " ms"; grvSave(); }
   if (id === "gLevel") { GRV.level = v; $("#gLevelVal").textContent = dB(v) + " dB"; grvSave(); }
   if (id === "cLevel") { GRV.candyLevel = v; $("#cLevelVal").textContent = dB(v) + " dB"; grvSave(); }

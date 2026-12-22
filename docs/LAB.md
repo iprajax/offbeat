@@ -39,14 +39,15 @@ Derived versions never overwrite the parent's audio. Title pattern: `"<parent ti
 and `meta["edits"]`.
 
 **Engine lock.** Only one heavy model may run at a time on this 24 GB Mac. Studio jobs take the lock automatically.
-For ad-hoc CLI experiments use `python3 tools/gpu_run.py audiocpp_cli ...`; for job tests use
+For ad-hoc CLI experiments use `python3 tools/gpu_run.py engine/audiocpp_cli ...`; for job tests use
 `python3 -c "import songstudio as S; j = S.run_inline('kind', {...}); print(j.result)"`. Never start a model any
 other way. Expect to wait when another worker holds the lock. CPU-only work (ffmpeg, Python) needs no lock.
 
-**Engine.** `audiocpp_cli` 0.9.7 (brew), backend `metal`. Model docs for this exact build: `docs/models/*.md`.
+**Engine.** `engine/audiocpp_cli` 0.9.9 (`./install_engine.sh`), backend `metal`. Model docs: `docs/models/*.md` in
+the audio.cpp repository at tag `v0.9.9`.
 Install packages with `audiocpp_model_manager install <id>` from the repo root (they land in `models/`).
 Read `CLAUDE.md` first: it lists hard-won gotchas (`ls`/`cat` are aliased: use `/bin/ls`, `command cat`; RoFormer needs
-44.1 kHz; never `loudnorm`; pull gains down before mastering or the sum clips; audio runs 1.4 s ahead of the score).
+44.1 kHz; never `loudnorm`; pull gains down before mastering or the sum clips; audio runs ahead of the score: use `S.song_lead(meta, abc)`).
 
 **Code rules.** Server-side code is Python stdlib + ffmpeg only (must also run on 3.9: no `match`, no `X | Y` types).
 Numeric helpers that need numpy go in `tools/<name>.py`, run as a subprocess with
@@ -110,8 +111,8 @@ it is out of scope: say so in the UI copy (`caps.resing.note`). How-to and measu
 | GET `notes` | `song` | that JSON, or `{}` |
 | job `vocal-tune` | `song`, `strength` 0–1 (default 0.8), `scale` (`key`\|`chromatic`, default `key`), `max_cents?` (default 60), `verify?` (`full`\|`quick`), `fresh?` | `{"song": new id, "before": {pitch_score, mean_abs_cents, in_tune_pct, in_key_pct, off_notes}, "after": {...}, "after_same_notes": {...}, notes_moved, mean_move_cents, key}`: per-note correction on the vocal stem, remix with the instrumental, master |
 | job `vocal-clarity` | `song`, `amount` (`light`\|`medium`\|`strong`), `duck?` (bool: sidechain the instrumental about 1.5 dB under the vocal) | `{"song": new id, "lyric_match_before", "lyric_match_after", "vocal_db_before", "vocal_db_after", "balance_db_before", "balance_db_after", "qc_before", "qc_after", "duck_db"}`: HPF, mud cut, compression, presence + air EQ, de-ess, measured level lift; then a real take check on the new version |
-| POST `voice-add` | `upload` (file name from `/api/upload`), `name`, `consent: true` (JSON `true`, nothing else: "this is my voice or I have permission"), `notes?`, `start?`, `end?` (seconds) | `{"voice": slug, name, dur, median_midi?}`; stores `outputs/voices/<slug>/ref.wav` (mono 44.1 kHz, at most 25 s, silence trimmed, peak −3 dBFS) + `voice.json` (with the consent record) |
-| GET `voices` | — | `{"voices": [{slug, name, url, dur, created, notes, median_midi?}]}` |
+| POST `voice-add` | `upload` (file name from `/api/upload`), `name`, `consent: true` (JSON `true`, nothing else: "this is my voice or I have permission"), `notes?`, `start?`, `end?` (seconds) | `{"voice": slug, name, dur, median_midi?, warnings[]}`; stores `outputs/voices/<slug>/ref.wav` (mono 44.1 kHz, at most 25 s, silence trimmed, peak −3 dBFS) + `voice.json` (with the consent record) |
+| GET `voices` | — | `{"voices": [{slug, name, url, dur, created, notes, median_midi?, warnings?}]}` |
 | POST `voice-delete` | `voice` | `{ok}` |
 | job `voice-swap` | `song`, `voice`, `pitch_shift?` (semitones or `"auto"` = the whole octave that fits the stored voice), `mix?` (0–1 share of the new voice, default 1), `steps?` (default 32), `seed?` | `{"song": new id, voice, pitch_shift, mix, voice_change: {median_midi_before/after, centroid_hz_before/after, envelope_db_to_original, envelope_db_to_voice_before/after, melody_kept_pct, lag_ms, model_seconds, ...}, warnings}`: SVC on the vocal stem (chunked), back to 48 kHz, remix + master; `meta.rights_flags` gains `"voice_clone"`, `meta.voice` = slug |
 

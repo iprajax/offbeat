@@ -1,7 +1,8 @@
 """Share (lab/share.py): lyric timing, best-window finder, karaoke data and scoring on a synthetic song.
 No model runs. The video render test needs uv + Pillow and takes ~10 s: run it with LAB_SLOW=1.
 Run: python3 -m unittest tests.test_lab_share -v"""
-import json, math, os, shutil, struct, subprocess, sys, tempfile, unittest, wave
+import json, math, os, shutil, struct, subprocess, sys, tempfile, threading, time, unittest, wave
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -150,6 +151,17 @@ class Timing(Base):
         self.assertAlmostEqual(grid[0], 0.6, places=3)
 
 
+    def test_a_song_without_lyrics_has_no_lines_and_is_not_an_error(self):
+        sid = "20990101-000002-shar"
+        d = os.path.join(self.tmp, sid)
+        os.makedirs(d)
+        shutil.copy(os.path.join(self.d, "song.wav"), d)
+        S.write_json(os.path.join(d, "meta.json"), {"id": sid, "title": "x", "lyrics": "[Intro]\n[Outro]", "sections": SECTIONS})
+        r, code = S.lab_call("GET", "share", "lyrics-timed", {"song": sid})
+        self.assertEqual((code, r.get("lines"), r.get("source")), (200, [], "none"))
+        self.assertEqual(SH.build_karaoke(sid, d, S.read_json(os.path.join(d, "meta.json")), [220.0] * 100)["lines"], [])
+
+
 class ScoreTiming(unittest.TestCase):
     ABC = ("X:1\nM:4/4\nL:1/16\nQ:1/4=120\nK:F#m\n% intro\nV: Vocal\nz16|\n% verse\nV: Vocal\n"
            "F4G4A4c4|z16|F4F4G4G4|z8z4c4|\n% chorus\nV: Vocal\nc4c4B4A4|z16|c4c4B4A4|z16|\n")
@@ -197,6 +209,17 @@ class Window(Base):
         w = SH.best_window(self.sid, 60)
         self.assertEqual(w["start"], 0.0)
 
+    def test_the_audio_is_read_once_until_it_changes(self):
+        SH.best_window(self.sid, 8)
+        with mock.patch.object(SH.subprocess, "run", side_effect=AssertionError("decoded again")), \
+                mock.patch.object(S.audiolab, "duration", return_value=DUR):
+            SH.best_window(self.sid, 10)
+        wav = os.path.join(self.tmp, "env.wav")
+        shutil.copy(os.path.join(self.d, "song.wav"), wav)
+        a = SH.envelope(wav)
+        subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-y", "-i", os.path.join(self.d, "song.wav"), "-af", "volume=-20dB", wav], check=True)
+        self.assertAlmostEqual(max(SH.envelope(wav)), max(a) - 20, delta=0.5)
+
     def test_get_endpoint(self):
         r = S.lab_call("GET", "share", "best-window", {"song": self.sid, "seconds": "8"})
         self.assertEqual(r[1], 200)
@@ -238,6 +261,21 @@ class Karaoke(Base):
         with self.assertRaises(ValueError):
             SH.post_karaoke_score({"song": self.sid, "lines": []})
 
+    def test_scores_sent_at_the_same_time_are_all_kept(self):
+        hp = os.path.join(self.d, "share", "karaoke_scores.json")
+        if os.path.exists(hp):
+            os.remove(hp)
+        body = {"song": self.sid, "lines": [{"i": 2, "accuracy": 50}]}
+        ts = [threading.Thread(target=lambda: [SH.post_karaoke_score(body) for _ in range(20)]) for _ in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        try:
+            self.assertEqual(len(S.read_json(hp)), 120)
+        finally:
+            os.remove(hp)
+
     def test_not_ready_without_prep(self):
         sid = "20990101-000001-shar"
         d = os.path.join(self.tmp, sid)
@@ -275,6 +313,122 @@ class Files(Base):
         self.assertEqual(c["sizes"], ["16:9", "9:16", "1:1"])
 
 
+class CoverArt(Base):
+    def test_a_new_title_gets_a_new_cover(self):
+        drawn = []
+        rel = SH.release()
+
+        def raster(svg, png):
+            with open(svg, encoding="utf-8") as f:
+                drawn.append(f.read())
+            open(png, "wb").close()
+        meta = S.read_json(os.path.join(self.d, "meta.json"))
+        own = os.path.join(self.d, "cover.png")
+        with mock.patch.object(rel, "rasterise", raster), mock.patch.object(rel, "song_path", lambda sid: [(i / 9.0, 0.1, 0.1) for i in range(10)]):
+            for title in ("First Name", "First Name", "Second Name"):
+                SH.cover_png(self.sid, self.d, meta, title, "")
+            self.assertEqual(len(drawn), 2)
+            self.assertIn("Second Name", drawn[1])
+            open(own, "wb").close()
+            try:
+                self.assertEqual(SH.cover_png(self.sid, self.d, meta, "Second Name", ""), own)          # a picture of unknown origin is used
+                meta["cover"] = {"title": "First Name", "artist": ""}
+                self.assertEqual(SH.cover_png(self.sid, self.d, meta, "First Name", ""), own)
+                self.assertNotEqual(SH.cover_png(self.sid, self.d, meta, "Second Name", ""), own)       # it shows the old title
+            finally:
+                os.remove(own)
+
+
+class Tool(unittest.TestCase):
+    def test_cached_picture_packages_need_no_network(self):
+        with mock.patch.object(SH, "uv_bin", lambda: "/bin/echo"):          # says yes to everything, so also "cached"
+            self.assertIn("--offline", SH.tool_cmd("fonts"))
+        with mock.patch.object(SH, "uv_bin", lambda: "/usr/bin/false"):
+            self.assertNotIn("--offline", SH.tool_cmd("fonts"))
+
+    @unittest.skipUnless(SH.uv_bin(), "needs uv")
+    def test_a_long_title_and_a_line_without_spaces_fit_the_frame(self):
+        code = """import share_render as R
+line = "夜の海に消えた君の声をまだ探している僕はここで朝が来るのを待っているだけなのに" * 2
+spec = {"size": [1080, 1920], "fps": 30, "start": 0, "end": 9, "layout": "9:16", "style": "cover", "artist": "A", "title_card": [0, 3],
+        "title": "Midnight Rain On The Window Of My Grandmother's Old House " * 3,
+        "lines": [{"t0": 4, "t1": 8, "text": line, "words": [{"w": line, "t0": 4, "t1": 8}]}]}
+ov = R.Overlay(spec)
+def edge(im):
+    return max(im.crop(b).getchannel("A").getextrema()[1] for b in ((0, 0, 20, 1920), (1060, 0, 1080, 1920)))
+print([edge(ov.frame(t)) for t in (1.5, 4.2, 6, 7.9)])
+"""
+        cmd = SH.tool_cmd()[:-1] + ["-c", code]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=dict(SH.tool_env(), PYTHONPATH=os.path.dirname(SH.TOOL), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertEqual(r.stdout.strip(), "[0, 0, 0, 0]", r.stderr[-800:])
+
+
+# stands in for tools/share_render.py: a 1-colour background and endless slow frames
+FAKE_TOOL = """
+import os, subprocess, sys, time
+open(sys.argv[1], "a").write("%d\\n" % os.getpid())
+if sys.argv[2] == "background":
+    subprocess.run([sys.argv[5], "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x202020:s=1200x1200", "-frames:v", "1", sys.argv[4]])
+elif sys.argv[2] == "frames":
+    for i in range(100000):
+        try:
+            sys.stdout.buffer.write(bytes(1080 * 1080 * 4)); sys.stdout.flush()
+        except BrokenPipeError:
+            os._exit(0)
+        if i % 300 == 0:
+            sys.stderr.write("frame %d/100000\\n" % i); sys.stderr.flush()
+        time.sleep(0.05)
+else:
+    time.sleep(60)
+"""
+
+
+class Processes(Base):
+    def setUp(self):
+        self.pids = os.path.join(self.tmp, "pids")
+        if os.path.exists(self.pids):
+            os.remove(self.pids)
+        p = mock.patch.object(SH, "tool_cmd", lambda *a: [sys.executable, "-c", FAKE_TOOL, self.pids] + [str(x) for x in a] + [S.audiolab.FFMPEG])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def alive(self):
+        time.sleep(0.5)
+        with open(self.pids) as f:
+            out = []
+            for pid in f.read().split():
+                try:
+                    os.kill(int(pid), 0)
+                    out.append(int(pid))
+                except ProcessLookupError:
+                    pass
+        return out
+
+    def test_cancelling_a_render_is_a_cancel_and_leaves_nothing_running(self):
+        job = S.Job("lyric-video", {})
+        seen = []
+
+        def stop():
+            while not (job.proc and "rendering" in job.detail):
+                time.sleep(0.05)
+            time.sleep(1)
+            seen.append(job.proc)
+            job.cancel = True
+            S.stop_process(job.proc)
+        t = threading.Thread(target=stop, daemon=True)
+        t.start()
+        with self.assertRaises(S.Cancelled):
+            SH.render(job, self.sid, "1:1", 0.0, 20.0, "minimal", "lyric-video", "x")
+        t.join()
+        self.assertIsNotNone(seen[0].returncode)
+        self.assertEqual(self.alive(), [])
+
+    def test_a_tool_that_hangs_is_stopped(self):
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            SH.run_tool(None, "hang", timeout=1)
+        self.assertEqual(self.alive(), [])
+
+
 @unittest.skipUnless(os.environ.get("LAB_SLOW") == "1" and SH.uv_bin(), "set LAB_SLOW=1 to render a video (needs uv)")
 class Render(Base):
     def test_square_clip_renders_and_validates(self):
@@ -287,6 +441,11 @@ class Render(Base):
         self.assertNotIn("yue", c["file"].lower())
         self.assertEqual(c["title"], "Test Song")
         self.assertTrue(os.path.exists(os.path.join(self.d, "share", c["file"])))
+
+    def test_the_poster_comes_from_inside_the_clip(self):
+        job = S.Job("lyric-video", {"song": self.sid, "size": "1:1", "start": "2", "end": "6.5"})    # the first line starts at 7.0
+        SH.job_lyric_video(job)
+        self.assertTrue(os.path.exists(os.path.join(self.d, "share", job.result["clip"]["name"] + ".png")))
 
 
 if __name__ == "__main__":

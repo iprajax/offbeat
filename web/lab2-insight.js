@@ -25,9 +25,10 @@ function und2Show(force) {
 async function u2load(feat, key, render) {
   const id = U2.id, k = key; if (!x2Has(feat)) return render();
   U2[k + "L"] = true; render();
-  try { const d = await x2Get(feat, { song: id }); U2[k] = d && Object.keys(d).length ? d : null; U2[k + "Err"] = null; } catch (e) { U2[k] = null; U2[k + "Err"] = e.message; }
+  let d = null, err = null;
+  try { const r = await x2Get(feat, { song: id }); d = r && Object.keys(r).length ? r : null; } catch (e) { err = e.message; }
   if (U2.id !== id) return;
-  U2[k + "L"] = false; render();
+  Object.assign(U2, { [k]: d, [k + "Err"]: err, [k + "L"]: false }); render();
 }
 const structLoad = () => u2load("structure", "st", renderStruct);
 const instrLoad = () => u2load("instr", "ins", renderInstr2);
@@ -208,12 +209,13 @@ function chNorm(d) {
 }
 async function chordLoad() {
   const m = S.cur; if (!m) return;
-  const id = m.id; CH.id = id; CH.d = null; CH.err = null; CH.midi = null;
+  const id = m.id; Object.assign(CH, { id, d: null, err: null, midi: null, mBusy: false, loading: false });
   if (!x2Has("chords") || !m.has_audio) return chordRender();
   CH.loading = true; chordRender();
-  try { CH.d = await x2Get("chords", { song: id }); } catch (e) { CH.err = e.message; }
-  if (!S.cur || S.cur.id !== id) return;
-  CH.loading = false; chordRender();
+  let d = null, err = null;
+  try { d = await x2Get("chords", { song: id }); } catch (e) { err = e.message; }
+  if (CH.id !== id) return;
+  Object.assign(CH, { d, err, loading: false }); if (S.cur && S.cur.id === id) chordRender();
 }
 function chordShow() { const m = S.cur; if (!$("#chordCard")) return; if (!m) { $("#chordCard").innerHTML = card2("Chords", "", "piano") + `<p class="muted small">Select a song.</p>`; return; } if (CH.id !== m.id) chordLoad(); else chordRender(); }
 function chordRender() {
@@ -236,7 +238,7 @@ function chordRender() {
   const dur = m.duration || d.list[d.list.length - 1].t1, nB = d.list.filter(c => c.borrowed).length;
   card.innerHTML = `<div class="label-row"><b><span class="ms ic">piano</span>Chords</b><span class="hint">${d.key ? "in " + esc(d.key) + " · " : ""}${d.list.length} changes${nB ? ` · ${nB} outside the key` : ""}${d.source ? " · from the " + esc(d.source === "transcribed" ? "transcription" : d.source) : ""}</span></div>
     ${d.summary ? `<div class="ch-sum mono">${esc(d.summary)}</div>` : ""}
-    <div class="ch-tl" id="chTl" role="list" aria-label="Chord timeline: click a chord to hear it in the song">${d.list.map((c, i) => `<button class="ch${c.borrowed ? " bor" : ""}" role="listitem" data-i="${i}" data-seek="${c.t0}" style="flex:${Math.max(0.6, c.t1 - c.t0).toFixed(2)} 0 ${Math.max(34, (c.t1 - c.t0) * 9).toFixed(0)}px" title="${esc(c.name)}${c.roman ? " · " + esc(c.roman) : ""} · ${fmt(c.t0)}${c.borrowed ? " · " + esc(c.kind || "borrowed") + (c.from ? ": " + esc(c.from) : "") : ""}${c.fn ? " · " + esc(c.fn) : ""}"><b>${esc(c.name)}</b><small>${esc(c.roman || "")}</small></button>`).join("")}</div>
+    <div class="ch-tl" id="chTl" role="group" aria-label="Chord timeline: click a chord to hear it in the song">${d.list.map((c, i) => `<button class="ch${c.borrowed ? " bor" : ""}" data-i="${i}" data-seek="${c.t0}" style="flex:${Math.max(0.6, c.t1 - c.t0).toFixed(2)} 0 ${Math.max(34, (c.t1 - c.t0) * 9).toFixed(0)}px" title="${esc(c.name)}${c.roman ? " · " + esc(c.roman) : ""} · ${fmt(c.t0)}${c.borrowed ? " · " + esc(c.kind || "borrowed") + (c.from ? ": " + esc(c.from) : "") : ""}${c.fn ? " · " + esc(c.fn) : ""}"><b>${esc(c.name)}</b><small>${esc(c.roman || "")}</small></button>`).join("")}</div>
     <div class="ch-legend"><span><i class="sw"></i>diatonic</span><span><i class="sw bor"></i>borrowed or secondary</span><span class="grow"></span><span class="mono muted" id="chNow"></span></div>
     ${d.prog.length ? `<div class="stack">Loops<div class="chips">${d.prog.slice(0, 5).map(p => `<span class="chip static">${esc(p)}</span>`).join("")}</div></div>` : ""}
     ${d.notes.length ? `<ul class="plan-notes">${d.notes.slice(0, 3).map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}<hr>${midi}`;
@@ -258,9 +260,9 @@ $("#chordCard").addEventListener("click", async e => {
   if (t.closest("#midiGo")) {
     if (x2Has("midiJob") && !x2Has("midi") && !x2Has("midiGet")) return x2Run("midiJob", { song: m.id, parts: CH.parts }, "MIDI · " + m.title);
     CH.mBusy = true; chordRender();
-    try { const r = x2Has("midiGet") ? await x2Get("midiGet", { song: m.id, tracks: CH.parts.join(",") }) : await x2Post("midi", { song: m.id, tracks: CH.parts }); CH.midi = midiFiles(r, m.id); if (CH.midi.length === 1) dl(CH.midi[0].url); toast(`MIDI ready: ${CH.midi.length} file${CH.midi.length === 1 ? "" : "s"}`, null, null, { icon: "piano" }); }
+    try { const r = x2Has("midiGet") ? await x2Get("midiGet", { song: m.id, tracks: CH.parts.join(",") }) : await x2Post("midi", { song: m.id, tracks: CH.parts }); const files = midiFiles(r, m.id); if (CH.id === m.id) CH.midi = files; if (files.length === 1) dl(files[0].url); toast(`MIDI ready: ${files.length} file${files.length === 1 ? "" : "s"}`, null, null, { icon: "piano" }); }
     catch (err) { toast("Could not export MIDI: " + err.message, null, null, { icon: "error" }); }
-    CH.mBusy = false; chordRender();
+    if (CH.id === m.id) CH.mBusy = false; chordRender();
   }
 });
 function midiFiles(r, id) {
@@ -296,8 +298,13 @@ async function taalShow(force) {
   const anchor = $("#gtCard"); let card = $("#taalCard");
   if (!card) { card = document.createElement("section"); card.className = "lab-card taal-card"; card.id = "taalCard"; if (anchor) anchor.after(card); else if (box.querySelector(".lab-empty")) return; else box.appendChild(card); }
   if (TL2.id !== m.id || force) {
-    taalStop(); Object.assign(TL2, { id: m.id, d: null, err: null });
-    if (x2Has("taal")) { TL2.loading = true; taalRender(); try { TL2.d = await x2Get("taal", { song: m.id }); } catch (e) { TL2.err = e.message; } if (!S.cur || S.cur.id !== m.id) return; TL2.loading = false; }
+    taalStop(); Object.assign(TL2, { id: m.id, d: null, err: null, loading: false });
+    if (x2Has("taal")) {
+      TL2.loading = true; taalRender(); let d = null, err = null;
+      try { d = await x2Get("taal", { song: m.id }); } catch (e) { err = e.message; }
+      if (TL2.id !== m.id) return;
+      Object.assign(TL2, { d, err, loading: false }); if (!S.cur || S.cur.id !== m.id) return;
+    }
   }
   taalRender();
 }
@@ -384,9 +391,10 @@ async function simHead(same) {
   if (btn.hidden) { $("#simPop").hidden = true; return; }
   if (SIM.id === m.id && same !== false) return simBadge();
   SIM.id = m.id; SIM.d = null; SIM.err = null; SIM.loading = true; simBadge();
-  try { SIM.d = await x2Get("similar", { song: m.id, n: 8 }); } catch (e) { SIM.err = e.message; }
-  if (!S.cur || S.cur.id !== m.id) return;
-  SIM.loading = false; simBadge(); if (!$("#simPop").hidden) simPop();
+  let d = null, err = null;
+  try { d = await x2Get("similar", { song: m.id, n: 8 }); } catch (e) { err = e.message; }
+  if (SIM.id !== m.id) return;
+  Object.assign(SIM, { d, err, loading: false }); simBadge(); if (!$("#simPop").hidden) simPop();
 }
 function simBadge() {
   const btn = $("#simBtn"), d = simNorm(SIM.d); if (!btn) return;

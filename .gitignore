@@ -2,6 +2,7 @@
 outputs/
 logs/
 models/
+engine/
 tools/out/
 reports/
 research_notes/

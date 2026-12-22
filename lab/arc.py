@@ -172,16 +172,22 @@ def arc_from(arc):
     raise ValueError("an arc is a preset name or {\"points\": [[t, valence, arousal], ...]}")
 
 
+_LIKES = {}           # song folder -> (stamps of its analysis and meta, created, arc): reading 80 analyses takes 65 ms
+
+
 def get_presets(params):
     out = [{"slug": p["slug"], "name": p["name"], "desc": p["desc"], "points": norm_points(p["points"])} for p in PRESETS]
     likes = []
     for sid in os.listdir(S.SONGS):
-        if sid.startswith(".") or not os.path.exists(os.path.join(S.SONGS, sid, "analysis.json")):
+        d = os.path.join(S.SONGS, sid)
+        if sid.startswith(".") or not os.path.exists(os.path.join(d, "analysis.json")):
             continue
         try:
-            a = like_arc(sid)
-            meta = S.read_json(os.path.join(S.SONGS, sid, "meta.json"), {}) or {}
-            likes.append((meta.get("created") or 0, a))
+            stamp = [(st.st_mtime_ns, st.st_size) for st in (os.stat(os.path.join(d, f)) for f in ("analysis.json", "meta.json"))]
+            if d not in _LIKES or _LIKES[d][0] != stamp:
+                a = like_arc(sid)
+                _LIKES[d] = (stamp, (S.read_json(os.path.join(d, "meta.json"), {}) or {}).get("created") or 0, a)
+            likes.append(_LIKES[d][1:])
         except Exception:
             continue
     out += [a for _, a in sorted(likes, key=lambda x: -x[0])]
@@ -215,6 +221,9 @@ def measure(wav, drums_env=None, drums=None, chords=None, bpm=100.0, env=None):
     return emotion.trajectory(env, chords, bpm, len(env["full"]) / float(env["_bps"])), env
 
 
+NO_DRUMS = "measured without a drum stem (drum share assumed)"
+
+
 def song_traj(sid):
     """(points, duration, source, meta) for a library song: the saved analysis when there is one (the path the Emotion
     view shows), else a measurement cached next to the song."""
@@ -229,14 +238,14 @@ def song_traj(sid):
     stamp = [int(st.st_mtime), st.st_size]
     cp = os.path.join(d, "arc_traj.json")
     c = S.read_json(cp, None)
-    if c and c.get("stamp") == stamp and c.get("points"):
-        return c["points"], c["duration"], c.get("source") or "measured", meta
     drums = os.path.join(d, "stems", "drums.wav")
     drums = drums if os.path.exists(drums) else None
+    if c and c.get("stamp") == stamp and c.get("points") and not (drums and c.get("source") == NO_DRUMS):
+        return c["points"], c["duration"], c.get("source") or "measured", meta
     chords = emotion.chords_from_abc(abc)[0] if abc else None
     pts, env = measure(wav, drums=drums, chords=chords, bpm=song_bpm(d, meta, abc))
     dur = len(env["full"]) / float(env["_bps"])
-    src = "measured" if drums else "measured without a drum stem (drum share assumed)"
+    src = "measured" if drums else NO_DRUMS
     S.write_json(cp, {"stamp": stamp, "duration": round(dur, 2), "source": src, "points": slim(pts)})
     return pts, dur, src, meta
 
@@ -323,15 +332,12 @@ def get_fit(params):
 
 def post_set(body):
     sid = body.get("song") or ""
-    d, meta, _, _ = S.load_song(sid)
     if body.get("arc") in (None, "", False):
-        meta.pop("arc", None)
-        S.write_json(os.path.join(d, "meta.json"), meta)
+        S.update_meta(sid, lambda meta: meta.pop("arc", None))
         return {"ok": True, "song": sid, "arc": None}
-    arc = arc_from(body["arc"])
-    meta["arc"] = dict(arc, set=time.time())
-    S.write_json(os.path.join(d, "meta.json"), meta)
-    return {"ok": True, "song": sid, "arc": meta["arc"]}
+    arc = dict(arc_from(body["arc"]), set=time.time())
+    S.update_meta(sid, {"arc": arc})
+    return {"ok": True, "song": sid, "arc": arc}
 
 
 # ------------------------------------------------------------------------------------------ plan
@@ -392,13 +398,20 @@ def role_of(name):
     return V
 
 
+_GENRES = {}
+
+
 def genre_entry(genre):
     """The genre's atlas entry from lab/data/genres.json (another module's file: may be missing or mid-edit)."""
     if not genre:
         return None
     try:
-        with open(os.path.join(DATA, "genres.json"), encoding="utf-8") as f:
-            data = json.load(f)
+        path = os.path.join(DATA, "genres.json")
+        stamp = (path, os.stat(path).st_mtime_ns)
+        if _GENRES.get("stamp") != stamp:
+            with open(path, encoding="utf-8") as f:
+                _GENRES.update(data=json.load(f), stamp=stamp)
+        data = _GENRES["data"]
     except Exception:
         return None
     items = data.get("genres") if isinstance(data, dict) else data

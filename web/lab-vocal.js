@@ -16,7 +16,7 @@ function audition(url, btn) {
   $$(".clip-btn.on").forEach(b => { b.classList.remove("on"); b.querySelector(".ms").textContent = "play_arrow"; b.setAttribute("aria-pressed", "false"); });
   CLIP.pause(); if (same) return;
   if (!audio.paused) audio.pause(); seqStop();
-  CLIP.dataset.url = url; CLIP.src = url; CLIP.play().catch(() => toast("Could not play that clip"));
+  CLIP.dataset.url = url; CLIP.src = url; CLIP.play().catch(e => { if (e.name === "AbortError") return; CLIP.dispatchEvent(new Event("ended")); toast("Could not play that clip"); });
   if (btn) { btn.classList.add("on"); btn.querySelector(".ms").textContent = "stop"; btn.setAttribute("aria-pressed", "true"); }
 }
 CLIP.addEventListener("ended", () => $$(".clip-btn.on").forEach(b => { b.classList.remove("on"); b.querySelector(".ms").textContent = "play_arrow"; b.setAttribute("aria-pressed", "false"); }));
@@ -36,10 +36,10 @@ async function vocalShow(force) {
   }
   if (VOC.id !== m.id || force) {
     VOC.id = m.id; VOC.data = null; VOC.words = null; VOC.err = null; VOC.loading = true; renderVocLane();
-    const sid = m.id;
-    try { VOC.data = await labGet("vocal", "notes", { song: sid }); } catch (e) { VOC.err = e.message; }
-    if (!S.cur || S.cur.id !== sid) return;
-    VOC.loading = false;
+    const sid = m.id; let data = null, err = null;
+    try { data = await labGet("vocal", "notes", { song: sid }); } catch (e) { err = e.message; }
+    if (!S.cur || S.cur.id !== sid) { if (VOC.id === sid) VOC.id = null; return; }
+    Object.assign(VOC, { data, err, loading: false });
     if (VOC.data && (VOC.data.notes || []).some(n => n.word_index != null)) api(`/api/songs/${sid}/words`).then(w => { if (S.cur && S.cur.id === sid) { VOC.words = w.words || []; vocDraw(); } }).catch(() => { });
   }
   renderVocLane(); renderVocActions();
@@ -242,11 +242,11 @@ function renderVocActions() {
   const whyS = labWhy("vocal", { job: "voice-swap", model: /svc|voice|soulx|swap|convert/i, what: "voice model" }) || (!(VOC.voices || []).length ? "Add a voice to the library below first." : !VOC.voice ? "Pick a voice." : null);
   $("#tuneCard").innerHTML = `<div class="lab-h"><b>Tune</b><span class="muted">pull off-pitch notes into place</span></div>
     <label class="stack">Strength <span class="mono" id="tStrengthVal">${tuneWords(VOC.strength)}</span><input type="range" id="tStrength" min="0" max="100" step="5" value="${VOC.strength}"></label>
-    <div class="stack">Pull notes to<div class="seg small" id="tScale" role="radiogroup"><button data-v="key" class="${VOC.scale === "key" ? "on" : ""}" role="radio" aria-checked="${VOC.scale === "key"}" title="Only the notes of the song's key">The song's key${key ? " · " + esc(key) : ""}</button><button data-v="chromatic" class="${VOC.scale === "chromatic" ? "on" : ""}" role="radio" aria-checked="${VOC.scale === "chromatic"}" title="The nearest of all twelve notes — safer for ragas and bent notes">Nearest note</button></div></div>
+    <div class="stack">Pull notes to<div class="seg small" id="tScale" role="radiogroup" aria-label="Pull notes to"><button data-v="key" class="${VOC.scale === "key" ? "on" : ""}" role="radio" aria-checked="${VOC.scale === "key"}" title="Only the notes of the song's key">The song's key${key ? " · " + esc(key) : ""}</button><button data-v="chromatic" class="${VOC.scale === "chromatic" ? "on" : ""}" role="radio" aria-checked="${VOC.scale === "chromatic"}" title="The nearest of all twelve notes — safer for ragas and bent notes">Nearest note</button></div></div>
     <label class="stack">Leave slides alone beyond <span class="mono" id="tMaxVal">${VOC.maxCents ? VOC.maxCents + "¢" : "automatic"}</span><input type="range" id="tMax" min="40" max="200" step="10" value="${VOC.maxCents || 100}" title="Notes further off than this are treated as slides and ornaments, and left as sung"></label>
     <div class="lab-go"><button class="btn filled small" id="tGo" ${labAct(whyT, "vocal-tune")}><span class="ms">tune</span>Tune vocal</button><span class="muted">New version.</span></div>${labOff(whyT)}${labStrip("vocal-tune", m.id)}`;
   $("#clarCard").innerHTML = `<div class="lab-h"><b>Clearer words</b><span class="muted">bring the voice forward</span></div>
-    <div class="stack">How much<div class="seg small" id="cAmount" role="radiogroup">${[["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]].map(([v, l]) => `<button data-v="${v}" class="${VOC.clarity === v ? "on" : ""}" role="radio" aria-checked="${VOC.clarity === v}">${l}</button>`).join("")}</div></div>
+    <div class="stack">How much<div class="seg small" id="cAmount" role="radiogroup" aria-label="How much">${[["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]].map(([v, l]) => `<button data-v="${v}" class="${VOC.clarity === v ? "on" : ""}" role="radio" aria-checked="${VOC.clarity === v}">${l}</button>`).join("")}</div></div>
     <label class="check"><input type="checkbox" id="cDuck" ${VOC.duck ? "checked" : ""}> Duck the music under the voice <small>1–2 dB</small></label>
     <div class="muted small">${isNum(q.lyric_match) ? `Right now the take check understands <b>${Math.round(q.lyric_match)}%</b> of the words. ` : ""}Cleans rumble, softens harsh “s” sounds, adds presence and evens the level, then checks the words again.</div>
     <div class="lab-go"><button class="btn filled small" id="cGo" ${labAct(whyC, "vocal-clarity")}><span class="ms">record_voice_over</span>Make words clearer</button><span class="muted">New version.</span></div>${labOff(whyC)}${labStrip("vocal-clarity", m.id)}`;
@@ -273,7 +273,7 @@ function renderVoices() {
   card.innerHTML = `<div class="lab-h"><b>Voices</b><span class="muted">recordings you can use with Change voice</span></div>
     ${VOC.vErr ? labErr("Could not load the voices: " + VOC.vErr) : ""}
     <div class="voice-list">${vs.length ? vs.map(v => `<div class="frow voice"><button class="icon-btn small clip-btn" data-url="${esc(v.url || "")}" aria-label="Play ${esc(v.name || v.slug)}" aria-pressed="false" ${v.url ? "" : "disabled"}><span class="ms">play_arrow</span></button>
-        <span class="nm"><b>${esc(v.name || v.slug)}</b>${v.notes ? ` <span class="muted">${esc(v.notes)}</span>` : ""}</span><small>${isNum(v.dur) ? fmt(v.dur) : ""}${isNum(v.median_midi) ? " · around " + noteName(v.median_midi) : ""}${v.created ? " · " + ago(v.created) : ""}</small>
+        <span class="nm"><b>${esc(v.name || v.slug)}</b>${v.notes ? ` <span class="muted">${esc(v.notes)}</span>` : ""}</span><small>${(v.warnings || []).map(w => `<span class="ms" role="img" aria-label="${esc(w)}" title="${esc(w)}">info</span> `).join("")}${isNum(v.dur) ? fmt(v.dur) : ""}${isNum(v.median_midi) ? " · around " + noteName(v.median_midi) : ""}${v.created ? " · " + ago(v.created) : ""}</small>
         <button class="icon-btn small" data-vdel="${esc(v.slug)}" aria-label="Delete the voice ${esc(v.name || v.slug)}" title="Delete" ${labHas("vocal", "post", "voice-delete") ? "" : "disabled"}><span class="ms">delete</span></button></div>`).join("")
       : `<div class="muted">No voices yet. Add a clean recording of one voice singing or speaking for 10–60 seconds, without music behind it.</div>`}</div>
     <div class="voice-add">
@@ -294,7 +294,7 @@ function voiceFormState() {
 async function voiceUpload(f) {
   if (!/^audio\//.test(f.type) && !/\.(wav|mp3|m4a|flac|aac|ogg|aiff?)$/i.test(f.name)) return toast("That is not an audio file");
   VOC.up = { name: f.name, busy: true }; renderVoices();
-  try { const j = await uploadFile(f); VOC.up = { name: f.name, upload: j.upload }; if (!$("#vName").value) $("#vName").value = f.name.replace(/\.\w+$/, "").replace(/[_-]+/g, " ").slice(0, 40); }
+  try { const j = await uploadFile(f); VOC.up = { name: f.name, upload: j.upload }; const n = $("#vName"); if (n && !n.value) n.value = f.name.replace(/\.\w+$/, "").replace(/[_-]+/g, " ").slice(0, 40); }
   catch (e) { VOC.up = null; toast("Upload failed: " + e.message, null, null, { icon: "error" }); }
   renderVoices();
 }

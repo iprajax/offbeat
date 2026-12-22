@@ -3,7 +3,8 @@
 "use strict";
 
 // ------------------------------------------------------------------ view geometry
-const laneW = () => $("#waveLane").clientWidth || 1;
+let laneWidth = 0;      // reading it on every frame would force a layout: the ResizeObserver below clears it
+const laneW = () => laneWidth || (laneWidth = $("#waveLane").clientWidth) || 1;
 const songDur = () => curDur() || (S.cur && S.cur.duration) || 1;
 const tx = t => (t - S.view.t0) / S.view.dur * laneW();
 const xt = x => S.view.t0 + x / laneW() * S.view.dur;
@@ -81,16 +82,16 @@ function drawRuler() {
   }
   g.fillStyle = cssv("--line"); g.fillRect(0, h - 1, w, 1);
 }
-let lastWaveDraw = 0;
+let lastWaveDraw = 0, lastWaveX = -1;
 function drawWave() {
   const c = prepCanvas($("#wave")); if (!c) return;
-  lastWaveDraw = performance.now();
+  lastWaveDraw = performance.now(); lastWaveX = Math.floor(tx(audio.currentTime || 0));
   const { g, w, h } = c, peaks = S.peaks.get(S.cur.id), D = songDur(), now = audio.currentTime || 0;
   const cWave = cssv("--wave"), cPlayed = cssv("--wave-played"), cSel = cssv("--wave-sel");
   g.fillStyle = cssv("--line"); g.fillRect(0, Math.round(h / 2), w, 1);
-  const r = S.region, mid = h / 2;
+  const r = S.region, mid = h / 2, t0 = xt(0), dt = xt(1) - t0;      // read the lane width once, not per pixel
   for (let x = 0; x < w; x++) {
-    const a = xt(x), b = xt(x + 1);
+    const a = t0 + x * dt, b = a + dt;
     let v = peaks && peaks.length ? peakAt(peaks, D, a, b) : 0.04 + 0.03 * Math.sin(x * .2);
     v = Math.pow(Math.min(1, v), .85);
     const bh = Math.max(1, v * (h - 10));
@@ -102,10 +103,10 @@ function drawStems() {
   $$("#stemRows .r-stem").forEach(row => {
     const st = S.stems.find(s => s.name === row.dataset.name); if (!st) return;
     const c = prepCanvas(row.querySelector("canvas")); if (!c) return;
-    const { g, w, h } = c, D = songDur(), pk = st.peaks || [];
+    const { g, w, h } = c, D = songDur(), pk = st.peaks || [], t0 = xt(0), dt = xt(1) - t0;
     const ch = chan(st.name), audible = chanGain(ch) > 0;
     g.fillStyle = cssv(audible ? "--wave-played" : "--wave"); g.globalAlpha = audible ? .8 : .5;
-    for (let x = 0; x < w; x += 1) { const v = pk.length ? peakAt(pk, D, xt(x), xt(x + 1)) : 0; const bh = Math.max(.5, Math.min(1, v) * (h - 6)); g.fillRect(x, (h - bh) / 2, 1, bh); }
+    for (let x = 0; x < w; x += 1) { const v = pk.length ? peakAt(pk, D, t0 + x * dt, t0 + (x + 1) * dt) : 0; const bh = Math.max(.5, Math.min(1, v) * (h - 6)); g.fillRect(x, (h - bh) / 2, 1, bh); }
     g.globalAlpha = 1;
   });
 }
@@ -130,11 +131,11 @@ function layoutLanes() {
   const m = S.cur, W = laneW(), vis = (a, b) => b >= S.view.t0 && a <= S.view.t0 + S.view.dur;
   const box = (a, b) => `left:${tx(a).toFixed(1)}px;width:${Math.max(2, tx(b) - tx(a) - 2).toFixed(1)}px`;
   // sections
-  const secs = sectionSpans();
-  let h = secs.filter(s => vis(s.t0, s.t1)).map(s => `<div class="sec ${isSung(s.name) ? "sung" : "hum"}" data-t0="${s.t0}" data-t1="${s.t1}" style="${box(s.t0, s.t1)}" title="${esc(s.name)} · ${fmt(s.t0)}–${fmt(s.t1)}${isSung(s.name) ? "" : " · YuE2 hums here"} — click: seek · double-click: select">${esc(s.name)}</div>`).join("");
+  const secs = sectionSpans(), eng = engineOf(m);
+  let h = secs.filter(s => vis(s.t0, s.t1)).map(s => `<div class="sec ${isSung(s.name) ? "sung" : "hum"}" data-t0="${s.t0}" data-t1="${s.t1}" style="${box(s.t0, s.t1)}" title="${esc(s.name)} · ${fmt(s.t0)}–${fmt(s.t1)}${isSung(s.name) || eng !== "yue2" ? "" : " · YuE2 hums here"} — click: seek · double-click: select">${esc(s.name)}</div>`).join("");
   if (m.switch_at != null) h += `<div class="sec marker" style="left:${tx(m.switch_at)}px;width:80px">→ style B</div>`;
   if (m.from_seconds != null) h += `<div class="sec marker" style="left:${tx(m.from_seconds)}px;width:80px">new take</div>`;
-  if (!secs.length) h += `<div class="lane-empty">${engineOf(m) === "ace" ? "ACE-Step songs carry no score sections" : "No sections (direct mode)"}</div>`;
+  if (!secs.length) h += `<div class="lane-empty">${eng === "ace" ? "ACE-Step songs carry no score sections" : eng === "yue2" ? "No sections (direct mode)" : "No score sections"}</div>`;
   $("#secLane").innerHTML = h;
   // loops + prior region
   let lh = ((S.qc && S.qc.loops) || []).filter(l => vis(l.t0, l.t1)).map(l => `<div class="loop-span" style="${box(l.t0, l.t1)}" title="Loop: “${esc(l.phrase)}” ×${l.repeats}"><span>loop “${esc(l.phrase)}” ×${l.repeats}</span></div>`).join("");
@@ -166,12 +167,13 @@ function movePlayhead() {
 }
 function onTick() {
   if (!S.cur || !S.cur.has_audio) return;
+  if ($("#arrange").hidden) return mixerDrift();      // the other views draw themselves; arrangeSong() catches up on return
   const t = audio.currentTime || 0, D = songDur();
   if (store.follow && !audio.paused && S.view.dur < D - 0.01 && (t > S.view.t0 + S.view.dur * .92 || t < S.view.t0)) {
     S.view.t0 = Math.max(0, Math.min(D - S.view.dur, t - S.view.dur * .08)); drawAll(); return;
   }
   movePlayhead();
-  if (performance.now() - lastWaveDraw > 90 || audio.paused) { drawWave(); drawOverview(); }
+  if (audio.paused || (performance.now() - lastWaveDraw > 90 && Math.floor(tx(t)) !== lastWaveX)) { drawWave(); drawOverview(); }
   highlightLyric();
   mixerDrift();
 }
@@ -212,12 +214,12 @@ function renderRegion() {
   const info = $("#regionInfo");
   info.innerHTML = r ? `<span><i>IN</i>${fmtT(r[0])}</span><span><i>OUT</i>${fmtT(r[1])}</span><span><i>LEN</i>${(r[1] - r[0]).toFixed(1)} s</span><button class="icon-btn small" id="regionClear" aria-label="Clear region" title="Clear (Esc)"><span class="ms">close</span></button>`
     : `<span class="muted">Drag on the waveform to select · double-click a section</span>`;
-  const m = S.cur, yue = m && engineOf(m) === "yue2", tokens = yue && (m.frames || 0) > 0, ace = S.caps && S.caps.tools && S.caps.tools.ace;
+  const m = S.cur, tokens = hasTokens(m), ace = S.caps && S.caps.tools && S.caps.tools.ace;
   const len = r ? r[1] - r[0] : 0;
   const set = (id, ok, why) => { const b = $("#" + id); b.disabled = !ok; b.dataset.why = ok ? "" : why; };
-  set("rReplace", r && tokens && len >= 1, !tokens ? "Replace needs a YuE2 song with saved tokens" : "Select a region of at least 1 s");
+  set("rReplace", r && tokens && len >= 1, !tokens ? "Replace needs a YuE2 or Flash song with saved tokens" : "Select a region of at least 1 s");
   set("rRepaint", r && ace && len >= 1, !ace ? "ACE-Step is not installed" : "Select a region of at least 1 s");
-  set("rRedo", tokens, "Redo needs a YuE2 song with saved tokens");
+  set("rRedo", tokens, "Redo needs a YuE2 or Flash song with saved tokens");
   set("rExtend", !$("#aExtend").disabled, "Needs audio");
 }
 $("#regionInfo").onclick = e => { if (e.target.closest("#regionClear")) clearRegion(); };
@@ -263,6 +265,7 @@ wl.addEventListener("pointerup", e => {
   else { drawOverview(); if (S.loop && S.region) seek(S.region[0]); }
   drag = null;
 });
+wl.addEventListener("pointercancel", () => { drag = null; });
 wl.addEventListener("pointerleave", () => { if (!drag) $("#hoverTime").hidden = true; });
 
 // overview: click / drag to pan; ruler: click to seek; wheel: zoom (⌘/ctrl) or pan (shift / horizontal)
@@ -272,6 +275,7 @@ function ovPan(e) { const r = ov.getBoundingClientRect(), D = songDur(); S.view.
 ov.addEventListener("pointerdown", e => { if (S.view.dur >= songDur() - 0.01) { const r = ov.getBoundingClientRect(); seek((e.clientX - r.left) / r.width * songDur()); return; } ovDrag = true; ov.setPointerCapture(e.pointerId); ovPan(e); });
 ov.addEventListener("pointermove", e => { if (ovDrag) ovPan(e); });
 ov.addEventListener("pointerup", () => (ovDrag = false));
+ov.addEventListener("pointercancel", () => (ovDrag = false));
 $("#rulerLane").addEventListener("click", e => { const r = e.currentTarget.getBoundingClientRect(); seek(xt(e.clientX - r.left)); });
 $("#tracks").addEventListener("wheel", e => {
   if (!S.cur || !e.target.closest(".tc")) return;
@@ -282,14 +286,21 @@ $("#tracks").addEventListener("wheel", e => {
     S.view.t0 += d; clampView(); drawAll();
   }
 }, { passive: false });
-new ResizeObserver(() => drawAll()).observe($("#tracks"));
+{ const ro = new ResizeObserver(() => { laneWidth = 0; drawAll(); }); ro.observe($("#tracks")); ro.observe($("#waveLane")); }
 
 // ------------------------------------------------------------------ stems & monitor mixer
 S.mix = { on: false, ch: new Map(), focus: null, ctx: null };
 function ensureCtx() {
   if (!S.mix.ctx) S.mix.ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (S.mix.ctx.state === "suspended") S.mix.ctx.resume();
+  clearTimeout(ctxTimer); ctxTimer = setTimeout(ctxRest, 5000);
   return S.mix.ctx;
+}
+// a running context keeps the audio thread and the output device awake: suspend it when nothing has used it for a while
+let ctxTimer = 0;
+function ctxRest() {
+  if ((S.mix.on && !audio.paused) || SEQ.run || S.synth || K.stream || (HUM.rec && HUM.rec.state === "recording")) ctxTimer = setTimeout(ctxRest, 5000);
+  else S.mix.ctx.suspend();
 }
 const audioCtx = ensureCtx;
 function chan(name) {
@@ -326,9 +337,9 @@ function applyGains() {
 }
 function renderStemRows() {
   const m = S.cur, has = S.stems.length > 0, tools = S.caps && S.caps.tools || {};
-  const running = S.jobs.find(j => j.kind === "stems" && (j.status === "running" || j.status === "queued") && j.title && m && j.title.includes(m.title));
+  const running = m && labBusy(["stems"], m.id);
   $("#stemHint").textContent = has ? `${S.stems.length} stems · fader, M, S — then Monitor or Print` : running ? "Splitting stems…" : tools.stems ? "No stems yet — split the mix into vocals, drums, bass, guitar, piano, other" : "Stem tools not installed";
-  $("#splitStemsBtn").hidden = has; $("#splitStemsBtn").disabled = !tools.stems;
+  $("#splitStemsBtn").hidden = has; $("#splitStemsBtn").disabled = !tools.stems || !!running;
   $("#stemReset").hidden = !has; $("#printRemix").hidden = !has; $("#monitorBtn").disabled = !has;
   $("#monitorBtn").setAttribute("aria-pressed", !!S.mix.on);
   const html = S.stems.map(s => {
@@ -351,6 +362,7 @@ $("#stemRows").addEventListener("click", e => {
   if (e.target.closest(".tc")) { const r = e.target.closest(".tc").getBoundingClientRect(); seek(xt(e.clientX - r.left)); }
   applyGains();
 });
+$("#stemRows").addEventListener("focusin", e => { const row = e.target.closest(".r-stem"); if (row && S.mix.focus !== row.dataset.name) { S.mix.focus = row.dataset.name; applyGains(); } });
 $("#stemRows").addEventListener("input", e => { const row = e.target.closest(".r-stem"); if (!row || e.target.type !== "range") return; const c = chan(row.dataset.name); c.db = Number(e.target.value); S.mix.focus = c.name; autoMonitor(); applyGains(); });
 $("#stemRows").addEventListener("dblclick", e => { const row = e.target.closest(".r-stem"); if (row && e.target.type === "range") { chan(row.dataset.name).db = 0; applyGains(); } });
 function autoMonitor() { if (!S.mix.on) setMonitor(true, true); }
@@ -419,7 +431,7 @@ $("#karaoke").onclick = e => { const k = e.target.closest(".kl[data-t]"); if (k)
 
 function renderQC() {
   const m = S.cur, q = S.qc || {}, card = $("#qcCard"), tools = S.caps && S.caps.tools || {};
-  const running = S.jobs.find(j => j.kind === "check" && (j.status === "running" || j.status === "queued") && (j.title || "").includes(m.title));
+  const running = labBusy(["check"], m.id);
   if (!m.has_audio) { card.innerHTML = `<div class="qc-top"><div class="qc-score">—</div><div><b>Take check</b><small>Render the score to check it.</small></div></div>`; return; }
   if (q.score == null) {
     card.innerHTML = `<div class="qc-top"><div class="qc-score">—</div><div><b>Not checked</b><small>Length, ending, dropouts, peaks, vocals per section, lyric match, loops.</small></div></div>
@@ -429,14 +441,13 @@ function renderQC() {
   const v = verdictOf(q), checks = q.checks || [];
   const bad = checks.filter(c => !c.ok), good = checks.filter(c => c.ok);
   const icon = l => l === "bad" ? "cancel" : l === "warn" ? "error" : "check_circle";
-  const yueTokens = engineOf(m) === "yue2" && m.frames;
   card.innerHTML = `<div class="qc-top"><div class="qc-score ${v}">${q.score}</div><div><b>${v === "ok" ? "Good take" : v === "warn" ? "Usable, with issues" : "Flagged"}</b>
       <small>${q.lyric_match != null ? `lyric match ${Math.round(q.lyric_match)}% · ` : ""}${(q.loops || []).length ? `${q.loops.length} loop${q.loops.length > 1 ? "s" : ""} · ` : ""}${q.checked ? "checked " + ago(q.checked) + " ago" : ""}</small></div></div>
     <ul class="qc-list">${bad.map(c => `<li class="${c.level}"><span class="ms">${icon(c.level)}</span><span>${esc(c.msg)}</span></li>`).join("")}
       ${good.length ? `<li class="ok"><span class="ms">check_circle</span><span>${good.length} check${good.length > 1 ? "s" : ""} passed: ${good.map(c => esc(c.key)).join(", ")}</span></li>` : ""}</ul>
     <div class="tool-row">
       <button class="btn tonal small" id="qcRecheck"><span class="ms">refresh</span>${running ? "Checking…" : "Re-check"}</button>
-      ${q.fix ? `<button class="btn filled small" id="qcFix" ${yueTokens ? "" : "disabled title='YuE2 songs with tokens only'"}><span class="ms">healing</span>Fix from ${fmt(q.fix.at)}</button>` : ""}
+      ${q.fix ? `<button class="btn filled small" id="qcFix" ${hasTokens(m) ? "" : "disabled title='Needs a YuE2 or Flash song with saved tokens'"}><span class="ms">healing</span>Fix from ${fmt(q.fix.at)}</button>` : ""}
       ${(q.loops || []).length ? `<button class="text-btn" id="qcShowLoop"><span class="ms">center_focus_strong</span>Select loop</button>` : ""}
     </div>
     ${q.heard ? `<details><summary class="small">What the checker heard</summary><div class="heard">${esc(q.heard)}</div></details>` : ""}`;
@@ -451,6 +462,7 @@ $("#qcCard").onclick = e => {
 function arrangeSong() {
   if (!S.cur) return;
   renderStemRows(); renderKaraoke(); renderQC(); syncToggles();
+  if (S.meters && activeTab() === "mix") finishRender();
   if (S.cur.has_audio) { clampView(); requestAnimationFrame(drawAll); }
   renderRegion();
 }

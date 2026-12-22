@@ -1,6 +1,7 @@
 """Vocal lab tests (stdlib unittest + ffmpeg; the two numpy tools run through uv when it is installed).
 No model runs unless LAB_SLOW=1. Run: python3 -m unittest tests.test_lab_vocal -v"""
-import json, math, os, shutil, subprocess, sys, tempfile, unittest
+import json, math, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -362,6 +363,7 @@ class Voices(unittest.TestCase):
         self.assertEqual((v[0]["slug"], v[0]["name"], v[0]["notes"]), ("test-voice-mine", "Test voice (mine)", "tone"))
         self.assertEqual(v[0]["url"], "/files/x/voices/test-voice-mine/ref.wav")
         if UV:
+            self.assertNotIn("pitch_error", info)
             self.assertAlmostEqual(v[0]["median_midi"], 55.0, delta=0.2)   # 196 Hz = G3
         again = vocal.voice_add({"upload": "me.wav", "name": "Test voice (mine)", "consent": True})
         self.assertEqual(again["voice"], "test-voice-mine-2")
@@ -371,9 +373,97 @@ class Voices(unittest.TestCase):
             with self.assertRaises(ValueError):
                 vocal.voice_delete({"voice": bad})
 
+    def test_failed_pitch_tool_is_reported(self):
+        with mock.patch.object(vocal, "np_tool", side_effect=RuntimeError("f0_track.py failed: no network")):
+            r = vocal.voice_add({"upload": "me.wav", "name": "Me", "consent": True})
+        self.assertIsNone(r["median_midi"])
+        self.assertIn("pitch", r["warnings"][0])
+        self.assertEqual(vocal.get_voices({})["voices"][0]["warnings"], r["warnings"])
+
+    def test_two_voices_with_one_name_at_once(self):
+        made, errors = [], []
+
+        def add():
+            try:
+                made.append(vocal.voice_add({"upload": "me.wav", "name": "Me", "consent": True})["voice"])
+            except Exception as e:
+                errors.append(repr(e))
+        with mock.patch.object(vocal, "np_tool", side_effect=RuntimeError("off")):
+            ts = [threading.Thread(target=add) for _ in range(3)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual((sorted(made), errors), (["me", "me-2", "me-3"], []))
+
+    @unittest.skipUnless(UV, "uv is not installed")
+    def test_swapped_vocal_keeps_its_level_and_place(self):
+        """The model is a stub that hands its input back at 24 kHz, 7 dB down: the rebuilt vocal must match the original."""
+        sid, songs = "20260101-000000-abcd", os.path.join(self.tmp, "songs")
+        d, vd = os.path.join(songs, sid), os.path.join(vocal.VOICES, "low")
+        os.makedirs(os.path.join(d, "stems"))
+        os.makedirs(vd)
+        sung = "aevalsrc='(0.2*sin(2*PI*220*t)+0.1*sin(2*PI*440*t)+0.05*sin(2*PI*660*t))*gt(t,2)*lt(t,9)*(0.6+0.4*sin(4*t))':d=12:s=44100"
+        voc, inst = [os.path.join(d, "stems", n + ".wav") for n in ("vocals", "instrumental")]
+        for path, graph in ((voc, sung), (inst, "anoisesrc=d=12:c=pink:a=0.1:r=44100:seed=4"), (os.path.join(d, "song.wav"), sung)):
+            vocal.ff(["-y", "-f", "lavfi", "-i", graph, "-af", "pan=stereo|c0=c0|c1=c0", path])
+        lavfi(os.path.join(vd, "ref.wav"), "aevalsrc='0.2*sin(2*PI*110*t)+0.1*sin(2*PI*220*t)+0.05*sin(2*PI*330*t)':d=6:s=44100")
+        S.write_json(os.path.join(d, "meta.json"), {"id": sid, "title": "T"})
+        S.write_json(os.path.join(vd, "voice.json"), {"slug": "low", "name": "Low"})        # added while the pitch tool failed
+        seen = {}
+
+        def model(job, args, label, log):
+            seen["args"] = args
+            ind, out = args[args.index("--batch-audio-dir") + 1], args[args.index("--out-dir") + 1]
+            for f in os.listdir(ind):
+                vocal.ff(["-y", "-i", os.path.join(ind, f), "-ar", "24000", "-af", "volume=-7dB", "-c:a", "pcm_f32le",
+                          os.path.join(out, f)])
+
+        def finish(job, sid, wav, inst, *a, **k):
+            seen["rms"], seen["dur"] = S.audiolab.stats(wav)["rms"], S.audiolab.duration(wav)
+            return sid
+        job = S.Job("voice-swap", {"song": sid, "voice": "low"})
+        with mock.patch.object(S, "SONGS", songs), mock.patch.object(S, "run_cli", model), \
+                mock.patch.object(vocal, "finish_version", finish), mock.patch.object(vocal, "VOICE_MODEL", voc):
+            vocal.job_swap(job)
+        self.assertAlmostEqual(seen["rms"], S.audiolab.stats(voc)["rms"], delta=0.3)
+        self.assertAlmostEqual(seen["dur"], 12.0, places=2)
+        self.assertIn("pitch_shift=-12", seen["args"])               # the voice's range is measured when it is missing
+        self.assertEqual(job.result["voice_change"]["lag_ms"], 0)
+
     def test_swap_needs_a_real_voice_and_song(self):
         with self.assertRaises(ValueError):
             vocal.job_swap(S.Job("voice-swap", {"song": "no-such-song-0000", "voice": "x"}))
+
+
+class Processes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        script, start = "sleep 60 & echo $! > '%s/pid'; wait" % self.tmp, subprocess.Popen
+        for obj, name, value in ((vocal, "uv_bin", lambda: "uv"),
+                                 (subprocess, "Popen", lambda cmd, **k: start(["/bin/sh", "-c", script], **k))):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_timeout_stops_the_tools_children(self):
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            vocal.np_tool(None, "x.py", [], timeout=2)
+        with open(os.path.join(self.tmp, "pid")) as f:
+            child = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(child, 9)
+        self.fail("the tool's child process kept running")
+
+    def test_cancel_just_before_the_start(self):
+        job = S.Job("vocal-notes", {})
+        job.cancel = True
+        with self.assertRaises(S.Cancelled):
+            vocal.np_tool(job, "x.py", [], timeout=5)
 
 
 class Contract(unittest.TestCase):

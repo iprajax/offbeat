@@ -22,7 +22,6 @@ S = None
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DATA = os.path.join(HERE, "data")
-AUDIO_LEAD = 1.4                         # the audio runs this far ahead of the written score
 
 try:
     from . import raga as _raga         # shared ABC reader
@@ -191,13 +190,14 @@ def syl_en(w):
 
 
 DEV_CONS = set(chr(c) for c in range(0x0915, 0x093a)) | set(chr(c) for c in range(0x0958, 0x0960))
-DEV_IND = set(chr(c) for c in range(0x0904, 0x0915))
+DEV_IND = set(chr(c) for c in range(0x0904, 0x0915)) | {"ॐ"}
 DEV_MATRA = set(chr(c) for c in range(0x093e, 0x094d)) | {"ॢ", "ॣ"}
 DEV_VIRAMA, DEV_NUKTA = "्", "़"
 GUR_CONS = set(chr(c) for c in range(0x0a15, 0x0a3a)) | set(chr(c) for c in range(0x0a59, 0x0a5f))
 GUR_IND = set(chr(c) for c in range(0x0a05, 0x0a15))
 GUR_MATRA = set(chr(c) for c in range(0x0a3e, 0x0a4d))
 GUR_VIRAMA, GUR_NUKTA = "੍", "਼"
+SHORT_V = set("अइउिुਅਇਉਿੁ")
 
 
 def syl_script(w):
@@ -218,6 +218,8 @@ def syl_script(w):
                 units.append("C")
             else:
                 units.append("a")
+        elif c == "ः" or (c in "ंੰਂ" and i and (chars[i - 1] in cons or chars[i - 1] in SHORT_V)):
+            units.append("C")                      # zin-da-gi, na-mah: the nasal closes a short vowel's syllable
     if not units:
         return 0
     if len(units) > 1 and units[-1] == "a":
@@ -239,44 +241,9 @@ def syllables(w, lang):
 
 # --------------------------------------------------------------------------------------------- phonetics
 
-GUR_MAP = dict(zip("ਕਖਗਘਙਚਛਜਝਞਟਠਡਢਣਤਥਦਧਨਪਫਬਭਮਯਰਲਵੜਸ਼ਹ",
-                   "k kh g gh n c ch j jh n t th d dh n t th d dh n p ph b bh m y r l v r s h".split()))
-GUR_VOW = {"ਅ": "a", "ਆ": "aa", "ਇ": "i", "ਈ": "ee", "ਉ": "u", "ਊ": "oo", "ਏ": "e", "ਐ": "ai", "ਓ": "o", "ਔ": "au"}
-GUR_MAT = {"ਾ": "aa", "ਿ": "i", "ੀ": "ee", "ੁ": "u", "ੂ": "oo", "ੇ": "e", "ੈ": "ai", "ੋ": "o", "ੌ": "au", "ੰ": "n",
-           "ਂ": "n", "੍": "", "ੱ": ""}
-
-
-def gurmukhi_to_latin(text):
-    out, chars = [], list(text)
-    for i, c in enumerate(chars):
-        if c in GUR_MAP:
-            out.append(GUR_MAP[c])
-            nxt = chars[i + 1] if i + 1 < len(chars) else ""
-            if nxt == "਼":
-                nxt = chars[i + 2] if i + 2 < len(chars) else ""
-            if nxt not in GUR_MAT and nxt and "਀" <= nxt <= "੿":
-                out.append("a")
-        elif c in GUR_VOW:
-            out.append(GUR_VOW[c])
-        elif c in GUR_MAT:
-            out.append(GUR_MAT[c])
-        elif c == "਼":
-            continue
-        else:
-            out.append(c)
-    return "".join(out)
-
-
 def to_latin(w):
-    if DEV.search(w):
-        try:
-            import qc
-            return qc.devanagari_to_latin(w)
-        except ImportError:                       # pragma: no cover
-            return w
-    if GUR.search(w):
-        return gurmukhi_to_latin(w)
-    return w
+    import qc
+    return qc.romanise(w)
 
 
 ARPA_V = {"AA": "A", "AE": "E", "AH": "a", "AO": "O", "AW": "Au", "AY": "Ai", "EH": "E", "ER": "ar", "EY": "e",
@@ -392,7 +359,7 @@ def rhyme_kind(a, la, b, lb):
 def kind_of(A, B):
     a, la, ca, a1, a2, ao, ad = A
     b, lb, cb_, b1, b2, bo, bd = B
-    if a == b or (la != "en" and lb != "en" and ca == cb_):
+    if a == b or (la != "en" and lb != "en" and ca and ca == cb_):      # no canon: a script not read here
         return "identical"
     if not a1 or not b1:
         return None
@@ -450,8 +417,8 @@ def pair_rhyme(wa, la, wb, lb):
     """Rhyme between two lines' endings, looking past a shared trailing refrain (radif)."""
     if not wa or not wb:
         return None, 0
-    na = [w.lower() if l == "en" else canon(w, l) for w, l in zip(wa, la)]       # English canon is only the
-    nb = [w.lower() if l == "en" else canon(w, l) for w, l in zip(wb, lb)]       # rhyme part: compare words
+    na = [w.lower() if l == "en" else canon(w, l) or w for w, l in zip(wa, la)]  # English canon is only the
+    nb = [w.lower() if l == "en" else canon(w, l) or w for w, l in zip(wb, lb)]  # rhyme part: compare words
     k = 0
     while k < min(len(na), len(nb)) and na[-1 - k] == nb[-1 - k]:
         k += 1
@@ -469,7 +436,7 @@ LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
 def norm_phrase(words):
-    return " ".join(canon_indic(w) if not word_lang(w) == "en" else w.lower() for w in words)
+    return " ".join((canon_indic(w) if not word_lang(w) == "en" else "") or w.lower() for w in words)
 
 
 STOP = set("the a an and to of in on is it i you me my your we our with for from at by as all this that are be so "
@@ -514,9 +481,9 @@ def find_hooks(lines, title=None, chorus_first=()):
     cands = [(g, e) for g, e in grams.items() if e["count"] >= 2 and len(e["lines"]) >= 2]
     # drop a phrase that is only ever part of one longer repeated phrase (it repeats no more often than that)
     keep = []
-    for g, e in cands:
-        s = " " + " ".join(g) + " "
-        if any(len(g2) > len(g) and s in " " + " ".join(g2) + " " and e2["count"] >= e["count"] for g2, e2 in cands):
+    padded = [(" " + " ".join(g) + " ", len(g), e["count"]) for g, e in cands]
+    for (g, e), (s, n, c) in zip(cands, padded):
+        if any(n2 > n and c2 >= c and s in s2 for s2, n2, c2 in padded):
             continue
         keep.append((g, e))
     keep.sort(key=lambda x: -weight(x))
@@ -657,7 +624,7 @@ def align_sections(lyric_secs, score_secs):
 
 
 def fit_of(syl, notes):
-    if not notes:
+    if not notes or not syl:
         return None
     if syl > notes * 1.25 + 2:
         return "long"
@@ -729,7 +696,7 @@ def analyze(lyrics, lang="auto", title=None, abc=None, words=None, line_times=No
             ssec = []
             melody["note"] = "score unreadable: %s" % str(e)[:120]
         lsec = [s for s in sections if s["lines"]]
-        melody["source"] = "score" if ssec else None
+        melody["source"], lead = "score" if ssec else None, S.score_lead(abc)
         pairs = [(lsec[a], ssec[b]) for a, b in align_sections(lsec, ssec)]
         for s, sc in pairs:
             spans = split_notes(sc["notes"], len(s["lines"]))
@@ -738,7 +705,7 @@ def analyze(lyrics, lang="auto", title=None, abc=None, words=None, line_times=No
                 ln["notes"] = len(span)
                 ln["fit"] = fit_of(ln["syllables"], len(span))
                 if span:
-                    ln["t"] = round(max(0.0, span[0]["t0"] - AUDIO_LEAD), 2)
+                    ln["t"] = round(max(0.0, span[0]["t0"] - lead), 2)
                     ln["t_estimated"] = True
             s["score_label"] = sc["label"]
         melody["sections_matched"] = len(pairs)
@@ -814,8 +781,11 @@ def suggest(doc, limit=6):
                         "text": "Line %d has %d syllables for %d notes: fine for a held, ornamented line; add a "
                                 "word if you want it to sound fuller." % (ln["i"] + 1, ln["syllables"], ln["notes"])})
     for s in sections:
+        if len(out) >= limit:                      # looking up rhymes costs 10-20 ms a section
+            break
         idx = s["lines"]
-        if len(idx) >= 2 and len(set(s["scheme"])) == len(idx) and len(idx) <= 8:
+        if (len(idx) >= 2 and len(set(s["scheme"])) == len(idx) and len(idx) <= 8
+                and all(lines[i]["rhyme_key"] for i in idx)):
             last = lines[idx[-1]]
             ws = last.get("end_word") or ""
             sug = rhymes_for(lines[idx[-2]]["end_word"], last["lang"], limit=5)["perfect"][:4] if len(idx) >= 2 else []
@@ -878,12 +848,13 @@ def rhymes_for(word, lang="auto", limit=40):
     w = (word or "").strip()
     if not w:
         raise ValueError("word is required")
-    wl = word_lang(w) if lang == "auto" else ("en" if lang == "en" else "in")
+    script = DEV.search(w) or GUR.search(w)
+    wl = word_lang(w) if lang == "auto" or script else ("en" if lang == "en" else "in")
     if wl is None:
         wl = "en" if w.lower() in _en() and not INDIC_CUES.search(w.lower()) else "in"
     if wl in ("dev", "gur"):
         wl = "in"
-    if DEV.search(w) or GUR.search(w):
+    if script:
         w = to_latin(w)
     me = word_info(w, wl)
     k1, k2 = me[3], me[4]
@@ -923,11 +894,7 @@ def _song_inputs(sid):
     meta = S.read_json(os.path.join(d, "meta.json"), None)
     if not meta:
         raise ValueError("song not found: %s" % sid)
-    abc = None
-    p = os.path.join(d, "score.abc")
-    if os.path.exists(p):
-        with open(p, encoding="utf-8") as f:
-            abc = f.read()
+    abc = S.read_text(os.path.join(d, "score.abc")) or None
     words = S.read_json(os.path.join(d, "words.json"), None)
     if not isinstance(words, list) or not words:
         words = None
@@ -947,7 +914,6 @@ def run_analyze(params):
         meta, abc, words, song_lang = _song_inputs(params["song"])
         if lyrics is None:
             lyrics = meta.get("lyrics") or ""
-            words = words
         else:
             words = None                                # edited text: the old timings no longer apply
         if title is None:

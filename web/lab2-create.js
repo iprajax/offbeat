@@ -8,7 +8,7 @@
 const LY = { at: "", d: null, err: null, timer: 0, sel: "", rhymes: null, rErr: null, rTimer: 0, busy: false };
 const RHYME_COLS = ["#ff8a6b", "#f5b041", "#6fd69c", "#e9d6b4", "#e76624", "#d7c96a", "#ffc2a8", "#9fd9b4"];
 const lyLang = () => { const l = String(B.lang || "").toLowerCase(); return /punjabi|^pa/.test(l) ? "pa" : /hindi|urdu|^hi/.test(l) ? "hi" : /english|^en/.test(l) ? "en" : "auto"; };
-function create2Render() { lyricLabSchedule(true); coachSchedule(true); humRender(); farmRender(); }
+function create2Render() { if (FARM.err) FARM.list = null; lyricLabSchedule(true); coachSchedule(true); humRender(); farmRender(); }
 
 // ================================================================== lyric lab
 function lyricLabSchedule(now) {
@@ -18,16 +18,17 @@ function lyricLabSchedule(now) {
 }
 async function lyricLabRun() {
   const why = x2Why("lyric"), txt = $("#lyrics").value;
-  if (why || !txt.trim()) { LY.d = null; LY.at = ""; lyricDecor(); return lyricLabPanel(why); }
-  if (txt === LY.at && LY.d) { lyricDecor(); return lyricLabPanel(); }
+  if (why || !txt.trim()) { Object.assign(LY, { d: null, at: "", busy: false }); lyricDecor(); return lyricLabPanel(why); }
+  if (txt === LY.at && LY.d) { LY.busy = false; lyricDecor(); return lyricLabPanel(); }
   LY.busy = true; lyricLabPanel();
   const body = { lyrics: txt, lang: lyLang() };
   // the song in the player lends its score (notes per line) when these are its lyrics
   const first = (txt.split("\n").map(x => x.trim()).find(x => x && !/^\[.+\]$/.test(x)) || "").toLowerCase();
   if (S.cur && S.cur.has_score !== false && first && String(S.cur.lyrics || "").toLowerCase().includes(first)) body.song = S.cur.id;
-  try { const d = await x2Post("lyric", body); if ($("#lyrics").value !== txt) return; LY.d = d; LY.at = txt; LY.err = null; }
-  catch (e) { LY.err = e.message; LY.d = null; LY.at = ""; }
-  LY.busy = false; lyricDecor(); lyricLabPanel();
+  let d = null, err = null;
+  try { d = await x2Post("lyric", body); } catch (e) { err = e.message; }
+  if ($("#lyrics").value !== txt) return lyricLabSchedule();
+  Object.assign(LY, { d, err, at: d ? txt : "", busy: false }); lyricDecor(); lyricLabPanel();
 }
 // per textarea line: { syl, notes, rhyme, hook, stress }
 function lyNorm() {
@@ -114,16 +115,18 @@ $("#lyrLab").addEventListener("click", e => {
 });
 
 // ================================================================== prompt coach
-const CO = { at: "", d: null, err: null, timer: 0, open: store.coachOpen !== false };
+const CO = { at: "", d: null, err: null, timer: 0, n: 0, open: store.coachOpen !== false };
 function coachSchedule(now) { clearTimeout(CO.timer); CO.timer = setTimeout(coachRun, now ? 0 : 900); }
 async function coachRun() {
   const box = $("#coachBox"); if (!box) return;
   const why = x2Has("coach") || x2Has("coachPost") ? null : x2Why("coach");
   if (why) { box.hidden = !labMod("create") && !labInfo().errors.create; box.innerHTML = box.hidden ? "" : `<div class="co-h muted small"><span class="ms">school</span>Prompt coach: ${esc(why)}</div>`; return; }
-  const style = $("#style").value.trim(), key = style + "|" + (B.lang || "");
+  const style = $("#style").value.trim(), engine = { ace: "ace_step", flash: "ace_music" }[store.engine] || "yue2", key = engine + "|" + style + "|" + (B.lang || ""), n = ++CO.n;
   if (key === CO.at && CO.d) return coachPanel();
-  try { const q = { prompt: style, engine: "yue2" }; CO.d = x2Has("coach") ? await x2Get("coach", q) : await x2Post("coachPost", q); CO.err = null; CO.at = key; } catch (e) { CO.err = e.message; CO.d = null; }
-  coachPanel();
+  let d = null, err = null;
+  try { const q = { prompt: style, engine }; d = x2Has("coach") ? await x2Get("coach", q) : await x2Post("coachPost", q); } catch (e) { err = e.message; }
+  if (CO.n !== n) return;
+  Object.assign(CO, { d, err, at: d ? key : "" }); coachPanel();
 }
 function coachPanel() {
   const box = $("#coachBox"); if (!box) return; box.hidden = false;
@@ -153,6 +156,7 @@ $("#coachBox").addEventListener("click", e => {
   store.bLink = false; syncBuilderUI(); store.style = st.value; save(); updateEstimate(); coachPanel(); coachSchedule();
 });
 $("#style").addEventListener("input", () => coachSchedule());
+$("#engineSeg").addEventListener("click", () => coachSchedule(true));      // the coach learns per engine
 
 // ================================================================== hum to song
 const HUM = { rec: null, chunks: [], blob: null, url: "", upload: null, name: "", t0: 0, timer: 0, an: null, stream: null, busy: false, err: null, lvl: 0, useCreate: true };
@@ -189,9 +193,11 @@ function humFollow() {
 }
 async function humRecToggle() {
   if (HUM.rec && HUM.rec.state === "recording") { HUM.rec.stop(); return; }
+  if (HUM.asking) return;
+  HUM.asking = true;
   try {
     HUM.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
-  } catch (e) { HUM.err = "The microphone is not available: " + e.message; return humRender(); }
+  } catch (e) { HUM.err = "The microphone is not available: " + e.message; return humRender(); } finally { HUM.asking = false; }
   HUM.err = null; HUM.chunks = []; HUM.blob = null; HUM.upload = null; if (HUM.url) URL.revokeObjectURL(HUM.url); HUM.url = "";
   const ctx = ensureCtx(), src = ctx.createMediaStreamSource(HUM.stream); HUM.an = ctx.createAnalyser(); HUM.an.fftSize = 1024; src.connect(HUM.an);
   HUM.rec = new MediaRecorder(HUM.stream);
@@ -237,7 +243,7 @@ async function farmLoad() {
   try {
     const d = await x2Get("farms", {}); FARM.list = Array.isArray(d) ? d : pickArr(d, "farms", "runs", "items"); FARM.err = null;
     const f0 = FARM.list[0]; if (f0 && x2Has("farmGet") && (!FARM.last || FARM.last.id !== f0.id || FARM.last.status === "running")) FARM.last = await x2Get("farmGet", { id: f0.id });
-  } catch (e) { FARM.err = e.message; }
+  } catch (e) { FARM.err = e.message; FARM.list = FARM.list || []; }
   FARM.loading = false; farmRender();
 }
 function farmTakes(f) {
@@ -253,7 +259,7 @@ function farmRender() {
   if (FARM.list == null && !FARM.loading && x2Has("farms")) setTimeout(farmLoad);
   const f = FARM.last || (FARM.list || [])[0], takes = f ? farmTakes(f) : [];
   const partW = { qc: "check", groove: "groove", genre: "genre", lyric: "words" };
-  body.innerHTML = `<div class="row2"><div class="stack">Takes<div class="seg small" id="farmN" role="radiogroup">${[2, 3, 4, 6].map(n => `<button data-v="${n}" class="${FARM.n === n ? "on" : ""}" role="radio" aria-checked="${FARM.n === n}">${n}</button>`).join("")}</div></div>
+  body.innerHTML = `<div class="row2"><div class="stack">Takes<div class="seg small" id="farmN" role="radiogroup" aria-label="Number of takes">${[2, 3, 4, 6].map(n => `<button data-v="${n}" class="${FARM.n === n ? "on" : ""}" role="radio" aria-checked="${FARM.n === n}">${n}</button>`).join("")}</div></div>
       <div class="stack">Rank by<div class="chips" id="farmRank">${FARM_RANK.map(([k, l]) => `<button type="button" class="chip${FARM.rank.includes(k) ? " on" : ""}" data-k="${k}" aria-pressed="${FARM.rank.includes(k)}">${l}</button>`).join("")}</div></div></div>
     <div class="muted small">Uses the style, lyrics, length and quality set above.${FARM.rank.includes("genre") || FARM.rank.includes("groove") ? " Genre and groove add about 2 minutes of listening per take." : ""} ${FARM.n} takes at ${{ 8: "Fast", 16: "High", 32: "Studio" }[store.qual] || "Fast"} quality is roughly ${fmt(FARM.n * (((typeof estimateSecs === "function" ? estimateSecs(baseParams()) : {}).t || 120) + 30) + (FARM.rank.includes("genre") || FARM.rank.includes("groove") ? FARM.n * 110 : 0))} of work.</div>
     <div class="lab-go"><button class="btn filled small" id="farmGo" ${labAct(!$("#style").value.trim() ? "Write a style above first." : !FARM.rank.length ? "Pick at least one way to rank." : null, x2Kind("farm"))} data-lock-any="1"><span class="ms">agriculture</span>Grow ${FARM.n} takes</button></div>

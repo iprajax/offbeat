@@ -4,7 +4,7 @@ at section boundaries and texture layers. Contract: docs/LAB.md section 1. How-t
 Server code: Python stdlib + ffmpeg (runs on 3.9). Per-sample work stays in `array` + C-level map(), or in ffmpeg.
 The pure helpers (analysis, planning, scoring) need no running studio; only the job runners use `S`.
 """
-import array, json, math, operator, os, random, re, shutil, subprocess, sys, time
+import array, json, math, operator, os, random, re, shutil, subprocess, sys, threading, time
 from itertools import accumulate, repeat
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -20,7 +20,6 @@ KITS = os.path.join(OUT, "kits")
 MODELS = os.path.join(ROOT, "models")
 GENRES = os.path.join(ROOT, "lab", "data", "genres.json")
 ATLAS_GENRES = GENRES          # the genre atlas file lab/genre.py reads (tests repoint GENRES at their own file)
-LEAD = 1.4                    # nominal: YuE2 audio runs ~35 frames ahead of its written score (refined per song)
 
 ENGINES = {
     "sfx": {"name": "Stable Audio 3 Small SFX", "family": "stable_audio", "package": "stable_audio_3_small_sfx_q8_0",
@@ -70,6 +69,8 @@ DEFAULT_PIECES = ["kick", "dagga", "tilli", "clap", "snare", "hat", "shaker", "c
 PROMPT_TAIL = "one shot, isolated single hit, dry studio recording, silence after"
 SYNTH = "synth"
 SYNTH_VERSION = 3
+SYNTH_LOCK = threading.Lock()
+STEMS = ("vocals", "drums", "bass", "guitar", "piano", "other")
 TAKE_SECONDS = 2.0
 
 
@@ -502,6 +503,11 @@ def synth_piece(name, rng):
 
 def ensure_synth_kit():
     """render the built-in kit into outputs/kits/synth (three variants per piece) the first time it is needed"""
+    with SYNTH_LOCK:
+        return _ensure_synth_kit()
+
+
+def _ensure_synth_kit():
     d = os.path.join(KITS, SYNTH)
     k = _read_json(os.path.join(d, "kit.json"))
     if k and k.get("version") == SYNTH_VERSION and all(os.path.exists(os.path.join(d, f)) for p in k["pieces"] for f in p["variants"]):
@@ -882,9 +888,9 @@ def song_timing(d, meta):
     chords, _, qpm = emotion.chords_from_abc(abc)
     mm = re.search(r"^M:\s*(\d+)/(\d+)", abc, re.M)
     num, den = (int(mm.group(1)), int(mm.group(2))) if mm else (4, 4)
-    yue = own and (meta.get("engine") or "yue2") == "yue2"
+    sung = own and (meta.get("engine") or "yue2") in ("yue2", "ace_music")      # sung from this score: runs ahead of it
     return {"qpm": qpm, "beat": 60.0 / qpm, "meter": "%d/%d" % (num, den), "beats_per_bar": 2 if (num, den) == (6, 8) else num,
-            "chords": chords, "offset": LEAD if yue else 0.0}
+            "chords": chords, "offset": S.song_lead(meta, abc) if sung else 0.0}
 
 
 def beat_phase(path, beat, offset, af="lowpass=f=150"):
@@ -1506,11 +1512,16 @@ def job_groove(job):
     if not sid:
         raise ValueError("song is required")
     d, pm, _, _ = S.load_song(sid)
+    if str(p.get("template") or "").endswith(".json"):
+        raise ValueError("template must be an id from the template list")
     tpl = load_template(p.get("template"))
     kit = load_kit(p.get("kit"))
     keep = p.get("keep") or ["vocals", "guitar", "piano", "other"]
     if isinstance(keep, str):
         keep = [x.strip() for x in keep.split(",") if x.strip()]
+    bad = [k for k in keep if k not in STEMS]
+    if bad:
+        raise ValueError("unknown stem: %s (use %s)" % (bad[0], ", ".join(STEMS)))
     flag = lambda k, dv: dv if p.get(k) in (None, "") else str(p.get(k)).lower() not in ("0", "false", "no", "off")   # noqa: E731
     num = lambda k, dv: dv if p.get(k) in (None, "") else float(p.get(k))                                             # noqa: E731
     seed = int(num("seed", 1))
@@ -1522,7 +1533,7 @@ def job_groove(job):
         if job.cancel:
             raise S.Cancelled()
     job.tracker = S.Tracker(job, stages)
-    work = os.path.join(d, ".groove-" + job.id)
+    work = os.path.join(S.SONGS, ".work-" + job.id)          # swept at start-up if the studio is killed mid-job
     try:
         out = os.path.join(work, "groove.wav")
         os.makedirs(work, exist_ok=True)
@@ -1818,7 +1829,7 @@ def job_candy(job):
     used_kinds = [k for k in CANDY if any(x["kind"] == k for x in placed)]
     job.tracker = S.Tracker(job, [["Making the %s" % k, 4, "__kits__ " + k] for k in used_kinds]
                             + [["Placing effects", 5, "__kits__ placed"], ["Mastering", 12, None]])
-    work = os.path.join(d, ".candy-" + job.id)
+    work = os.path.join(S.SONGS, ".work-" + job.id)
     os.makedirs(work, exist_ok=True)
     try:
         samples, rng = {}, random.Random(seed)
@@ -1980,7 +1991,7 @@ def job_layer(job):
     gen_len = min(L + 1.0, 47.0)
     job.tracker = S.Tracker(job, [["Generating the texture", 4 + gen_len * 0.25, "__kits__ gen"],
                                   ["Tuning to the song", 6, "__kits__ tuned"], ["Mastering", 12, None]])
-    work = os.path.join(d, ".layer-" + job.id)
+    work = os.path.join(S.SONGS, ".work-" + job.id)
     os.makedirs(work, exist_ok=True)
     try:
         raw = os.path.join(work, "layer.wav")
@@ -2007,7 +2018,7 @@ def job_layer(job):
         src = raw
         if tonal >= 0.08 and shift != 0 and fit - fit0 >= 0.1 and engine != "magenta":
             src = os.path.join(work, "layer-tuned.wav")
-            _ff(["-i", raw, "-af", "asetrate=%d,aresample=%d" % (int(round(SR * 2 ** (shift / 12.0))), SR), "-ar", str(SR),
+            _ff(["-i", raw, "-af", "aresample=%d,asetrate=%d,aresample=%d" % (SR, int(round(SR * 2 ** (shift / 12.0))), SR), "-ar", str(SR),
                  "-c:a", "pcm_f32le", src], "transpose")
             tuned.update(shift=shift, fit_after=round(_corr(song_pc, chroma_of(src)), 3))
         loop = seamless_loop(src, os.path.join(work, "layer-loop.wav"), xf=min(3.0, gen_len / 4))

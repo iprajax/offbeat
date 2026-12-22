@@ -16,7 +16,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTE_MODEL = os.path.join(ROOT, "models", "ROSVOT-GGUF", "rosvot-f32.gguf")
 FARMS = os.path.join(ROOT, "outputs", "farms")
 PROJECT = "Lab tests 2"
-LEAD_S = 1.4                     # the audio runs this far ahead of the written score (CLAUDE.md)
 CHUNK = 28.0                     # the note model's pitch stage slows down sharply past ~30 s per request
 MAX_HUM = 90.0                   # longer recordings are cut (a hum is a melody idea, not a song)
 FILES = {"farms": FARMS}
@@ -81,8 +80,9 @@ def key_info(tonic, mode):
 
 
 def parse_key(text):
-    """'B minor', 'F# major', 'Bb min', 'C#m', 'Am' -> key_info, or None."""
-    m = re.match(r"^\s*([A-Ga-g])\s*([#b♯♭]?)\s*(.*)$", str(text or ""))
+    """'B minor', 'F# major', 'Bb min', 'E flat minor', 'C#m', 'Am' -> key_info, or None."""
+    text = re.sub(r"[\s-]*(flat|sharp)\b", lambda x: "b" if x.group(1).lower() == "flat" else "#", str(text or ""), flags=re.I)
+    m = re.match(r"^\s*([A-Ga-g])\s*([#b♯♭]?)(?=[\smM]|$)\s*(.*)$", text)   # not "Bhairavi" or "Dorian"
     if not m:
         return None
     pc = LETTER_PC[m.group(1).upper()] + {"#": 1, "♯": 1, "b": -1, "♭": -1, "": 0}[m.group(2)]
@@ -331,6 +331,7 @@ def lyric_sections(lyrics):
 
 
 SUNG = ("verse", "chorus", "pre-chorus", "prechorus", "bridge", "hook", "refrain")
+UNSUNG = ("intro", "outro", "inst", "interlude", "solo", "break", "drop", "build", "alap", "alaap")
 
 
 def section_label(name):
@@ -338,7 +339,7 @@ def section_label(name):
     for s in SUNG:
         if n.startswith(s):
             return "pre-chorus" if s == "prechorus" else s
-    return None
+    return "chorus" if n.startswith(("mukhda", "sthayi", "pallavi")) else None
 
 
 def phrases(notes, bar_units, max_bars=2):
@@ -424,26 +425,17 @@ def plan_sections(lyrics, q, bpm, max_seconds, intro_bars=1, outro_bars=1):
     Returns (plan names, lyrics to send, dropped section count)."""
     bar_s = q["bar_units"] * 60.0 / bpm / 8.0
     mel_s = max(1, q["bars"]) * bar_s
-    room = max_seconds - (intro_bars + outro_bars) * bar_s + LEAD_S
+    room = max_seconds - (intro_bars + outro_bars) * bar_s + S.LEAD / float(S.FPS)
     fit = max(1, int(room // mel_s)) if mel_s > 0 else 1
     secs = lyric_sections(lyrics)
-    if not secs:
-        plan = ["verse", "chorus"][:min(2, fit)]
-        return plan, None, 0
-    keep, plan = [], []
-    for name, lines in secs:
-        lab = section_label(name)
-        if lab is None:
-            continue
-        if len(plan) >= fit:
-            break
-        plan.append(lab)
-        keep.append((name, lines))
-    dropped = len([s for s in secs if section_label(s[0])]) - len(plan)
-    if not plan:
-        return ["verse"], None, 0
-    text = "\n\n".join("[%s]\n%s" % (n.title(), "\n".join(l)) for n, l in keep)
-    return plan, text, dropped
+    # words under any other tag ([Antara], [Rap], ...) are a verse; under [Intro] & co. only when nothing else is sung
+    sung = [(n, section_label(n) or "verse", l) for n, l in secs
+            if section_label(n) or (l and not n.startswith(UNSUNG))] or [(n, "verse", l) for n, l in secs if l]
+    if not sung:
+        return ["verse", "chorus"][:min(2, fit)], None, 0
+    keep = sung[:fit]
+    text = "\n\n".join("[%s]\n%s" % ((n if n.startswith(SUNG) else lab).title(), "\n".join(l)) for n, lab, l in keep)
+    return [lab for _, lab, _ in keep], text if any(l for _, _, l in keep) else None, len(sung) - len(keep)
 
 
 # ===================================================================================== melody agreement
@@ -662,16 +654,20 @@ def mark(job, name):
 def run_child(job, runner, params, label):
     """Run a studio job function (e.g. S.job_song) in this process on a child Job, under the engine lock the parent
     already holds. A watcher thread copies the child's stage into the parent's detail, shares the running engine
-    process (so Cancel on the parent kills it) and passes cancellation down."""
+    process (so Cancel on the parent kills it) and passes cancellation down, also to a process that started after it."""
     child = S.Job(params.get("_kind", "song"), dict((k, v) for k, v in params.items() if k != "_kind"))
     child.status, child.started = "running", time.time()
     stop = threading.Event()
+    stopped = []
 
     def watch():
         while not stop.wait(0.4):
+            proc = job.proc = child.proc
             if job.cancel:
                 child.cancel = True
-            job.proc = child.proc
+                if proc and proc not in stopped:
+                    stopped.append(proc)
+                    S.stop_process(proc)
             if child.tracker:
                 try:
                     child.tracker.tick()
@@ -687,7 +683,7 @@ def run_child(job, runner, params, label):
         runner(child)
         child.status = "done"
     except Exception:
-        child.status = "failed"
+        child.status = "cancelled" if job.cancel else "failed"
         if job.cancel:
             raise S.Cancelled()
         raise
@@ -695,6 +691,7 @@ def run_child(job, runner, params, label):
         stop.set()
         th.join(2)
         job.proc = None
+        child.cleanup()
     return child
 
 
@@ -709,14 +706,6 @@ def song_seconds(p, abc=None):
     if p.get("auto_check", True) not in (False, "false", 0):
         t += 35 + 0.7 * seconds
     return t
-
-
-def patch_meta(sid, **kv):
-    path = os.path.join(S.song_dir(sid), "meta.json")
-    meta = S.read_json(path, {}) or {}
-    meta.update(kv)
-    S.write_json(path, meta)
-    return meta
 
 
 def silences_of(wav):
@@ -816,10 +805,10 @@ def prepare_hum(src, out, start=None, end=None):
     if start:
         args += ["-ss", "%.3f" % float(start)]
     args += ["-i", src]
-    if end:
-        args += ["-t", "%.3f" % (float(end) - float(start or 0))]
-    else:
-        args += ["-t", "%.1f" % MAX_HUM]
+    length = float(end) - float(start or 0) if end else MAX_HUM
+    if length <= 0:
+        raise ValueError("the end must come after the start")
+    args += ["-t", "%.3f" % min(length, MAX_HUM)]
     raw = out[:-4] + "-raw.wav"
     ff(args + ["-ac", "1", "-ar", "44100", "-af", "highpass=f=70", "-c:a", "pcm_s16le", raw], "decoding the hum")
     peak = S.audiolab.stats(raw).get("peak")
@@ -847,6 +836,11 @@ def hum_to_score(notes, p):
         bpm, bpm_conf = detect_bpm(notes)
         bpm_src = "detected"
     lo, hi = float(p.get("bpm_min") or 60), float(p.get("bpm_max") or 180)
+    if bpm <= 0 or not 0 < lo <= hi:
+        raise ValueError("the tempo must be a positive number of BPM")
+    grid = int(p.get("grid") or 2)
+    if grid not in (1, 2, 4, 8):
+        raise ValueError("grid must be 1, 2, 4 or 8 steps a beat")
     while bpm < lo:
         bpm *= 2
     while bpm > hi:
@@ -867,7 +861,7 @@ def hum_to_score(notes, p):
                                                          -3 if found["mode"] == "minor" and key["mode"] == "major"
                                                          else 0))
         notes = [dict(n, midi=n["midi"] + shift) for n in notes]
-    q = quantise(notes, bpm, grid_per_beat=int(p.get("grid") or 2))
+    q = quantise(notes, bpm, grid_per_beat=grid)
     octave = p.get("octave")
     if octave in (None, "", "auto"):
         q["notes"], oshift = fit_octave(q["notes"])
@@ -879,7 +873,7 @@ def hum_to_score(notes, p):
     outro = int(p.get("outro_bars", 1))
     lyrics = (p.get("lyrics") or "").strip()
     plan, lyr, dropped = plan_sections(lyrics, q, bpm, max_s, intro, outro)
-    vocables = not lyrics
+    vocables = lyr is None
     if vocables:
         lyr = vocable_lyrics(plan, q["notes"], q["bar_units"])
     abc, timeline, info = build_score(q, key, bpm, plan, intro, outro)
@@ -971,16 +965,17 @@ def job_hum_song(job):
             S.write_json(os.path.join(d, "hum.json"), doc)
             res["agreement"] = dict((k, v) for k, v in agree.items() if k != "sung_notes")
             mark(job, "verify")
-        meta = S.read_json(os.path.join(d, "meta.json"), {}) or {}
         summary = {"bpm": sc["bpm"], "key": sc["key"], "bars": sc["melody_bars"], "notes": len(notes),
                    "source": src_desc}
         if verify and isinstance(res.get("agreement"), dict) and "sequence" in res["agreement"]:
             a = res["agreement"]
             summary.update({"melody_match_pct": a["time_locked"]["exact_pct"], "lag_s": a["lag_s"],
                             "contour_pct": a["sequence"]["contour_pct"], "chance_pct": a["chance"]["time_locked_exact_pct"]})
-        edits = meta.get("edits") or []
-        edits.append({"t": time.time(), "what": "made from a hum: notes read with ROSVOT, %s BPM, %s" % (sc["bpm"], sc["key"])})
-        patch_meta(sid, hum=summary, edits=edits)
+
+        def record(meta):
+            meta["hum"] = summary
+            S.log_edit(meta, "made from a hum: notes read with ROSVOT, %s BPM, %s" % (sc["bpm"], sc["key"]))
+        S.update_meta(sid, record)
         job.result = res
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -996,7 +991,7 @@ def verify_song(job, sid, timeline, tmp):
     sung = clean_hum_notes(read_notes(job, mono, tmp, os.path.join(d, "check.log"), "Reading the take's notes"))
     expected = [{"t0": n["t0"], "t1": n["t1"], "midi": n["midi"], "section": n.get("section")} for n in timeline]
     dur = S.audiolab.duration(voc)
-    expected = [e for e in expected if e["t0"] - LEAD_S < dur - 0.2]
+    expected = [e for e in expected if e["t0"] - S.LEAD / float(S.FPS) < dur - 0.2]
     out = melody_agreement(expected, sung)
     out["per_section"] = []
     for name in sorted(set(e["section"] for e in expected), key=lambda s: min(e["t0"] for e in expected if e["section"] == s)):
@@ -1079,7 +1074,7 @@ def genre_from_style(style):
     g = S.LAB.get("genre") if S else None
     if not g or not style:
         return None
-    text = "-" + g.slugify(style) + "-"
+    text = "-" + re.sub(r"[^a-z0-9]+", "-", style.lower()) + "-"       # slugify() stops at 48 characters
     best = None
     for e in g.all_genres():
         for name in [e["name"], e["slug"]] + list(e.get("aka") or []):
@@ -1226,6 +1221,9 @@ def job_take_farm(job):
             mark(job, "analyse %d" % t["take"])
         doc["parts_used"] = rank_takes(doc["takes"], weights)
         S.write_json(farm_path(fid), doc)
+    for t in doc["takes"]:
+        if t["song"] and not os.path.exists(os.path.join(S.song_dir(t["song"]), "meta.json")):
+            t["error"] = "deleted while the farm was running"
     parts = rank_takes(doc["takes"], weights)
     doc["parts_used"] = parts
     ok = [t for t in doc["takes"] if t.get("rank")]
@@ -1234,7 +1232,7 @@ def job_take_farm(job):
                           "parts": t["parts"]}}
         if t["rank"] == 1 and p.get("favorite_best") in (True, "true", 1, "1"):
             extra["favorite"] = True
-        patch_meta(t["song"], **extra)
+        S.update_meta(t["song"], extra)
     doc["status"] = "done" if ok else "failed"
     doc["finished"] = time.time()
     best = next((t for t in ok if t["rank"] == 1), None)
@@ -1261,6 +1259,15 @@ def farm_table(doc):
     return rows
 
 
+def settle(doc):
+    """A farm that was stopped between takes, crashed or lost its server never wrote its own ending."""
+    if doc.get("status") == "running":
+        job = S.JOBS.get(doc.get("job"))
+        if not job or job.finished:
+            doc["status"] = "cancelled" if job and job.cancel else "failed"
+    return doc
+
+
 def get_farm(params):
     fid = params.get("id") or params.get("farm")
     if not fid:
@@ -1268,6 +1275,7 @@ def get_farm(params):
     doc = S.read_json(farm_path(fid))
     if not doc:
         raise ValueError("farm not found: %s" % fid)
+    settle(doc)
     for t in doc["takes"]:                      # songs deleted since: say so
         if t.get("song") and not os.path.exists(os.path.join(S.song_dir(t["song"]), "meta.json")):
             t["deleted"] = True
@@ -1284,7 +1292,7 @@ def get_farms(params):
             if f.endswith(".json"):
                 doc = S.read_json(os.path.join(FARMS, f))
                 if doc:
-                    out.append(farm_summary(doc))
+                    out.append(farm_summary(settle(doc)))
     out.sort(key=lambda x: -(x.get("created") or 0))
     return {"farms": out}
 

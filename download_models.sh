@@ -3,8 +3,9 @@
 #   ./download_models.sh          YuE2-3B Q8_0 + VAE F16 + sidecars (~4.6 GB) — required
 #   ./download_models.sh cover    + SheetSage2, Qwen3-ASR 1.7B, Mel-Band RoFormer (~5.5 GB) — Cover tab + take checks
 #   ./download_models.sh studio   + HTDemucs 6-stem, Qwen3 forced aligner, CED tagger, Dettato MIDI, Silero VAD (~1.3 GB)
+#   ./download_models.sh flash    + ACE Music v1 Flash Q8_0 (6.8 GB) — newest engine, songs up to 10 minutes
 #   ./download_models.sh ace      + ACE-Step 1.5 Turbo BF16 (10.1 GB) — second engine (MIT)
-#   ./download_models.sh extra    + YuE2 Q4_0 (2.7 GB), BF16 (7.3 GB) and VAE F32 (0.5 GB) — model choices
+#   ./download_models.sh extra    + YuE2 Q4_0 (2.7 GB), BF16 (7.3 GB) and VAE F32 (0.5 GB), Flash Q4_0 (4.9 GB) — model choices
 #   ./download_models.sh lab      + Lab tools (~27 GB): drum/FX sounds, sung-note reader, voice conversion, air restore,
 #                                 described-sound separation, listening model (non-commercial), second cover engine (non-commercial)
 #   ./download_models.sh all      everything
@@ -28,11 +29,15 @@ if want "${1:-}" studio; then
   [[ -f silero_vad/silero_vad_16k.safetensors ]] || curl -fL -o silero_vad/silero_vad_16k.safetensors \
     https://raw.githubusercontent.com/0xShug0/audio.cpp/main/assets/framework/models/silero_vad/silero_vad_16k.safetensors
 fi
+if want "${1:-}" flash; then
+  hf download audio-cpp/ACE-Music-V1-Flash-GGUF ace-music-v1-flash-q8_0.gguf LICENSE NOTICE --local-dir ACE-Music-V1-Flash-GGUF
+fi
 if want "${1:-}" ace; then
   hf download $G ACE-Step1.5-GGUF/turbo/ace-step-1.5-turbo-bf16.gguf --local-dir .
 fi
 if want "${1:-}" extra; then
   hf download $Y yue2-3b-q4_0.gguf yue2-3b-bf16.gguf yue2-vae-f32.gguf --local-dir Yue2-3B-GGUF
+  hf download audio-cpp/ACE-Music-V1-Flash-GGUF ace-music-v1-flash-q4_0.gguf --local-dir ACE-Music-V1-Flash-GGUF
 fi
 if want "${1:-}" lab; then
   # hf download verifies hashes; the engine's own `audiocpp_model_manager install` works too but verifies big files slowly

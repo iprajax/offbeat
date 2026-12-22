@@ -385,6 +385,43 @@ class Endpoints(unittest.TestCase):
         self.assertEqual(top[-1]["source"], "listen")
         self.assertEqual(top[-1]["slug"], "afro-house")
 
+    def test_listen_genre_matches_whole_words(self):
+        """'Rap' used to be shown (and scored) as Trap, and a label in another script as the atlas's first genre."""
+        for label, slug in (("Rap", None), ("भजन", None), ("Go", None), ("Hard Rock", "rock"), ("Hip-Hop", "desi-hip-hop")):
+            with open(os.path.join(G.SONGS, "song0", "listen.json"), "w") as f:
+                json.dump({"genre": {"primary": label, "sub": []}}, f)
+            self.assertEqual(G.GET["classify"]({"song": "song0"})["top"][-1]["slug"], slug, label)
+
+    def test_profile_names_in_other_scripts(self):
+        """They could not be saved at all, or two of them ('हिंदी 2', 'ਪੰਜਾਬੀ 2') silently overwrote each other."""
+        names = ["पंजाबी", "हिंदी 2", "ਪੰਜਾਬੀ 2", "Dusk 2"]
+        slugs = [G.POST["profile-build"]({"name": n, "songs": ["song0"]})["profile"] for n in names]
+        self.assertEqual(len(set(slugs)), 4)
+        self.assertEqual(slugs[3], "dusk-2")
+        self.assertEqual([G.load_profile(x)["name"] for x in slugs], names)
+        self.assertEqual(G.POST["profile-build"]({"name": names[0], "songs": ["song1"]})["profile"], slugs[0])
+        self.assertEqual(G.POST["profile-delete"]({"profile": slugs[1]}), {"ok": True})
+        self.assertEqual(len(G.GET["profiles"]({})["profiles"]), 3)
+
+    def measures(self, sid, change):
+        path = os.path.join(G.SONGS, sid, "analysis.json")
+        with open(path) as f:
+            a = json.load(f)
+        change(a)
+        with open(path, "w") as f:
+            json.dump(a, f)
+
+    def test_songs_with_missing_meters(self):
+        self.measures("song0", lambda a: a["meters"].update(bands=[-20, -20, -20, -20, -30, -40, None]))
+        m = G.GET["match"]({"song": "song0", "genre": "bhangra"})          # an empty band (nothing above 6 kHz)
+        self.assertIsNone(m["parts"]["tone"]["score"])
+        self.measures("song1", lambda a: a.update(trajectory=[], stats={}))
+        G.POST["profile-build"]({"name": "noemo", "songs": ["song1"]})
+        self.assertGreater(G.GET["match"]({"song": "song2", "profile": "noemo"})["score"], 0)
+        self.measures("song2", lambda a: a["meters"].update(lufs=None, lra=None))
+        with self.assertRaisesRegex(ValueError, "no loudness measured"):
+            G.POST["profile-build"]({"name": "silent", "songs": ["song2"]})
+
     def test_caps_files_kit_templates(self):
         c = G.CAPS()
         self.assertTrue(c["installed"])

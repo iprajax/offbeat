@@ -1,6 +1,6 @@
 """Emotion arc tools (lab/arc.py): presets, fit, plan, and arc-shape on a synthetic song. ffmpeg only, no model.
 Run: python3 -m unittest tests.test_lab_arc -v"""
-import hashlib, os, shutil, subprocess, sys, tempfile, unittest
+import hashlib, json, os, shutil, subprocess, sys, tempfile, threading, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -312,6 +312,88 @@ class Shape(unittest.TestCase):
             self.assertEqual(A.arc_from("like:" + self.sid)["points"], pts)
         finally:
             os.remove(os.path.join(d, "analysis.json"))
+
+
+class Library(unittest.TestCase):
+    """Endpoints on a throwaway library: no audio is measured."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.addCleanup(setattr, S, "SONGS", S.SONGS)
+        S.SONGS = self.d
+
+    def song(self, sid, analysed=False):
+        d = os.path.join(self.d, sid)
+        os.makedirs(os.path.join(d, "stems"))
+        S.write_json(os.path.join(d, "meta.json"), {"id": sid, "title": sid, "n": 0})
+        if analysed:
+            S.write_json(os.path.join(d, "analysis.json"), {"duration": 60.0, "trajectory": [
+                {"t": 2.0 * i, "v": 0.1, "a": i / 30.0} for i in range(30)]})
+        return d
+
+    def count(self, name):
+        """Count the calls of S.<name> from here on."""
+        fn, calls = getattr(S, name), []
+        self.addCleanup(setattr, S, name, fn)
+        setattr(S, name, lambda *a, **k: calls.append(a[0]) or fn(*a, **k))
+        return calls
+
+    def test_presets_read_each_analysis_once(self):
+        for i in range(3):
+            self.song("s%d" % i, analysed=True)
+        first = A.get_presets({})
+        self.assertEqual(sum(p["slug"].startswith("like:") for p in first["presets"]), 3)
+        reads = self.count("read_json")
+        self.assertEqual(A.get_presets({}), first)
+        self.assertEqual(reads, [])
+        S.update_meta("s1", {"title": "Renamed"})
+        shutil.rmtree(os.path.join(self.d, "s2"))
+        names = [p["name"] for p in A.get_presets({})["presets"]]
+        self.assertIn("Like Renamed", names)
+        self.assertNotIn("Like s2", names)
+
+    def test_setting_an_arc_keeps_other_changes(self):
+        self.song("a")
+
+        def star():
+            for _ in range(100):
+                S.update_meta("a", lambda m: m.update(n=m["n"] + 1))
+        t = threading.Thread(target=star)
+        t.start()
+        for i in range(100):
+            A.post_set({"song": "a", "arc": "rise" if i % 2 else None})
+        t.join()
+        meta = S.read_json(os.path.join(self.d, "a", "meta.json"))
+        self.assertEqual((meta["n"], meta["arc"]["slug"]), (100, "rise"))
+        self.assertRaises(ValueError, A.post_set, {"song": "nope", "arc": "rise"})
+
+    def test_measured_again_once_there_is_a_drum_stem(self):
+        """The first reading guesses the drums; it used to be kept for good, also after the stems were split."""
+        d, used = self.song("a"), []
+        with open(os.path.join(d, "song.wav"), "wb") as f:
+            f.write(b"RIFF")
+        self.addCleanup(setattr, A, "measure", A.measure)
+
+        def measure(wav, drums=None, chords=None, bpm=None):
+            used.append(bool(drums))
+            return [{"t": 0.0, "v": 0.0, "a": 0.0}], {"full": [0.0] * 100, "_bps": 10}
+        A.measure = measure
+        self.assertIn("without a drum stem", A.song_traj("a")[2])
+        A.song_traj("a")
+        with open(os.path.join(d, "stems", "drums.wav"), "wb") as f:
+            f.write(b"RIFF")
+        self.assertEqual(A.song_traj("a")[2], "measured")
+        A.song_traj("a")
+        self.assertEqual(used, [False, True])
+
+    def test_genre_atlas_is_parsed_once(self):
+        load, calls = json.load, []
+        self.addCleanup(setattr, A.json, "load", load)
+        A.json.load = lambda f: calls.append(1) or load(f)
+        for _ in range(3):
+            self.assertEqual(A.genre_entry("Bhangra")["slug"], "bhangra")
+        self.assertLessEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

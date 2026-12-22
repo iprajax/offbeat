@@ -29,7 +29,7 @@ aligner the take check already uses. Endpoint shapes: `docs/LAB2.md` → "As bui
 `POST /api/generate {"kind": "short-clip", "song": "<id>", "seconds": 30}` (15, 30 or 60; `size` defaults to 9:16)
 
 The window is picked automatically (`GET /api/x/share/best-window?song=<id>&seconds=30` shows the pick and why,
-without rendering). Candidates start on bars of the score (the score's tempo; the audio runs 1.4 s ahead of the score,
+without rendering). Candidates start on bars of the score (the score's tempo; the audio runs ahead of the score,
 which the section times already include). Each is scored on:
 
 | Part | Weight | Measured as |
@@ -51,7 +51,7 @@ edge, where the apps draw their buttons.
 
 No model runs by default. Best source first:
 1. **The score.** A YuE2 song comes with the score it was sung from. The vocal voice's notes are read (key signature,
-   accidentals, the 1.4 s the audio runs ahead of the score), the lyric blocks are paired with the sung sections in
+   accidentals, the seconds the audio runs ahead of the score), the lyric blocks are paired with the sung sections in
    order, each section's notes are cut into lines (cuts prefer rests and bar lines, and each line gets notes in
    proportion to its syllables), pickup notes at the end of a section go to the section they lead into, and each word
    starts on the note of its first syllable. Used only when the separated vocal is actually voiced during at least

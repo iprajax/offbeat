@@ -1,7 +1,7 @@
 """Raga and taal lenses (lab/raga.py + lab/data/ragas.json + lab/data/taals.json). Fast: no model, no audio.
 Raga matching is checked on synthetic pitch contours sung from each raga's own aroha, avaroha and pakad; the taal
 lens on synthetic onset curves played from each theka."""
-import json, math, os, random, sys, unittest
+import array, json, math, os, random, shutil, subprocess, sys, tempfile, unittest, wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -342,6 +342,70 @@ class TestTaal(unittest.TestCase):
         high = [abs(rnd.gauss(0, 1)) for _ in range(3000)]
         res = R.detect_taal(low, high, 100.0)
         self.assertIn(res["confidence"], ("low", "medium"))
+
+
+class TestJobs(unittest.TestCase):
+    """The taal job on a synthetic 100 BPM keherwa in a throwaway library."""
+
+    def setUp(self):
+        import songstudio as S
+        self.S = S
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        for obj, name, val in ((S, "SONGS", self.d), (R, "S", S)):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+            setattr(obj, name, val)
+        self.song = os.path.join(self.d, "a")
+        os.makedirs(self.song)
+
+    def taal(self, bpm, score=None):
+        S, sr = self.S, 8000
+        S.write_json(os.path.join(self.song, "meta.json"), {"id": "a", "title": "a", "bpm": bpm})
+        if score:
+            with open(os.path.join(self.song, "score.abc"), "wb") as f:
+                f.write(score.encode("latin-1"))
+        rnd, x = random.Random(3), array.array("h", [0]) * (30 * sr)
+        theka = [R.bol_weights(b) for b in taal("keherwa")["theka"]]
+        for k in range(98):                                       # eighths at 100 BPM
+            low, high = theka[k % len(theka)]
+            for j in range(sr // 8):
+                v = low * 0.6 * math.sin(2 * math.pi * 70 * j / sr) * math.exp(-j / (0.04 * sr))
+                v += high * 0.3 * rnd.uniform(-1, 1) * math.exp(-j / (0.008 * sr))
+                x[int(k * 0.3 * sr) + j] = int(max(-1, min(1, v)) * 32000)
+        with wave.open(os.path.join(self.song, "song.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(x.tobytes())
+        job = S.Job("taal", {"song": "a"})
+        R.job_taal(job)
+        return job.result["taal"], S.read_json(os.path.join(self.song, "taal.json"))
+
+    def test_requested_tempo_is_not_a_measurement(self):
+        """The model does not always play the BPM it was asked for: forcing it found the wrong taal."""
+        for asked in (130, 140, "auto", "100 BPM"):
+            slug, doc = self.taal(asked)
+            self.assertIn(slug, ("keherwa", "dhol-keherwa"), asked)
+            self.assertLess(abs(doc["bpm"] - 100), 2, asked)
+            self.assertEqual(doc["bpm_source"], "estimated")
+
+    def test_score_that_is_not_utf8(self):
+        slug, _ = self.taal(None, "X:1\nT:caf\u00e9\nQ:1/4=100\nK:Am\n")
+        self.assertIn(slug, ("keherwa", "dhol-keherwa"))
+        self.assertEqual(R.declared_keys(self.song, {}), [("Am", "score")])
+
+    def test_tool_timeout_stops_the_tool(self):
+        uv, popen, procs = os.path.join(self.d, "uv"), subprocess.Popen, []
+        with open(uv, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 60\n")
+        os.chmod(uv, 0o755)
+        self.addCleanup(setattr, R, "uv_bin", R.uv_bin)
+        self.addCleanup(setattr, subprocess, "Popen", popen)
+        R.uv_bin = lambda: uv
+        subprocess.Popen = lambda *a, **k: procs.append(popen(*a, **k)) or procs[-1]
+        with self.assertRaisesRegex(RuntimeError, "did not finish"):
+            R.np_tool(self.S.Job("raga", {}), "f0_track.py", [], timeout=1)
+        self.assertIsNotNone(procs[0].poll())
 
 
 if __name__ == "__main__":

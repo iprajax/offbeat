@@ -1,6 +1,7 @@
 """Listening notes (lab/listen.py). Fast tests cover the parsing and the cross-checks; set LAB_SLOW=1 to run the model.
 Run: python3 -m unittest tests.test_lab_listen -v"""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, threading, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -147,6 +148,21 @@ class Checks(unittest.TestCase):
         self.assertIn("major against minor", L.check_key((10, "major"), m)["note"])
         self.assertIn("Different key", L.check_key((0, "major"), m)["note"])
 
+    def test_a_sharp_major_key_is_compared(self):
+        self.assertEqual([L.parse_key(k, loose=True) for k in ("F#", "C♯", "F#m", "Bb", "Am", "C")],
+                         [(6, None), (1, None), (6, "minor"), (10, None), (9, "minor"), (0, None)])
+        self.assertIsNone(L.parse_key("Apple", loose=True))
+        self.assertIsNone(L.parse_key("C##", loose=True))
+        c = L.build_notes({"tempo_key": "Key: F# major"}, dict(ANALYSIS, key="F#"))["checks"]
+        self.assertEqual([x["agrees"] for x in c if x["topic"] == "key"], [True])
+
+    def test_an_instrument_is_checked_against_its_own_stem(self):
+        for name, stem in (("trap drums", "drums"), ("trap hi-hats", "drums"), ("rapid synth arps", None), ("custom synth", None), ("bassoon", None),
+                           ("enchanting pads", None), ("primary lead", None), ("rap vocals", "vocals"), ("rapping", "vocals"), ("rapper", "vocals"),
+                           ("chants", "vocals"), ("rimshots", "drums"), ("rim clicks", "drums"), ("floor tom", "drums"), ("tom-toms", "drums"),
+                           ("bass drum", "drums"), ("synth bass", "bass"), ("contrabass", "bass"), ("808", "bass"), ("keys", "piano")):
+            self.assertEqual(L.stem_for(name), stem, name)
+
     def test_meter(self):
         self.assertTrue(L.check_meter("4/4", "4/4")["agrees"])
         self.assertTrue(L.check_meter("4/4", "2/4")["agrees"])
@@ -283,9 +299,41 @@ class Module(unittest.TestCase):
         with self.assertRaises(ValueError):
             L.job_listen(S.Job("listen", {"song": self.sid}))                 # no audio
 
+    def test_a_star_during_the_save_is_kept(self):
+        other = threading.Thread(target=lambda: [S.update_meta(self.sid, lambda m: m.update(n=m.get("n", 0) + 1)) for _ in range(300)])
+        other.start()
+        while other.is_alive():
+            L._add_tool(self.sid, "music_flamingo", {"mood": ["warm"]})
+        self.assertEqual(S.read_json(os.path.join(self.d, "meta.json")).get("n"), 300)
+
+    def run_job(self, fn, **params):
+        job = S.Job("listen", dict(params, song=self.sid))
+        try:
+            fn(job)
+        finally:
+            job.cleanup()
+
+    def test_listen_then_ask_with_a_stand_in_engine(self):
+        subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=220:d=3", os.path.join(self.d, "song.wav")], check=True)
+
+        def engine(job, args, label, log):
+            with open(log, "w") as f:
+                for r in S.read_json(args[args.index("--request-sequence") + 1]):
+                    f.write("request_id=%s\ntext_output=Warm trap drums in F# major.\nmetrics.x=1\n" % r["id"])
+        with mock.patch.object(S, "run_cli", engine), mock.patch.object(L, "model_path", lambda: __file__):
+            self.run_job(L.job_listen, depth="quick")
+            self.run_job(L.job_ask, question="drums?")
+        notes = L.get_notes({"song": self.sid})
+        self.assertEqual((notes["summary"], notes["qa"][0]["a"]), ("Warm trap drums in F# major.",) * 2)
+        self.assertEqual(S.read_json(os.path.join(self.d, "meta.json"))["tools_used"], ["music_flamingo"])
+        with mock.patch.object(L, "model_path", lambda: __file__), mock.patch.object(S.audiolab, "_run", return_value=mock.Mock(returncode=1, stderr="bad file")):
+            with self.assertRaisesRegex(RuntimeError, "could not decode"):
+                self.run_job(L.job_listen)
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith(".")], [])
+
     def test_meta_update_touches_only_its_keys(self):
-        L._add_tool(self.d, "music_flamingo", {"genre": {"primary": "House"}, "mood": ["warm"], "summary": "s"})
-        L._add_tool(self.d, "music_flamingo")
+        L._add_tool(self.sid, "music_flamingo", {"genre": {"primary": "House"}, "mood": ["warm"], "summary": "s"})
+        L._add_tool(self.sid, "music_flamingo")
         meta = S.read_json(os.path.join(self.d, "meta.json"))
         self.assertEqual(meta, {"id": self.sid, "title": "T", "tools_used": ["music_flamingo"],
                                 "listen": {"genre": {"primary": "House"}, "mood": ["warm"], "summary": "s"}})

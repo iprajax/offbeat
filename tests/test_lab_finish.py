@@ -1,6 +1,7 @@
 """Finishing tools (lab/finish.py). Fast tests use ffmpeg only; set LAB_SLOW=1 to also run the models.
 Run: python3 -m unittest tests.test_lab_finish -v"""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, threading, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -218,15 +219,49 @@ class Extracts(unittest.TestCase):
         self.assertEqual(F.activity([None, -70.0]), {"active_share": 0.0, "active_from": None})
 
     def test_tool_is_recorded_once_and_nothing_else_changes(self):
-        F._add_tool(self.d, "sam_audio")
-        F._add_tool(self.d, "sam_audio")
+        F._add_tool(self.sid, "sam_audio")
+        F._add_tool(self.sid, "sam_audio")
         meta = S.read_json(os.path.join(self.d, "meta.json"))
         self.assertEqual(meta, {"id": self.sid, "title": "T", "tools_used": ["htdemucs", "sam_audio"]})
+
+    def test_a_star_during_the_tool_record_is_kept(self):
+        other = threading.Thread(target=lambda: [S.update_meta(self.sid, lambda m: m.update(n=m.get("n", 0) + 1)) for _ in range(300)])
+        other.start()
+        k = 0
+        while other.is_alive():
+            F._add_tool(self.sid, "tool%d" % k)
+            k += 1
+        meta = S.read_json(os.path.join(self.d, "meta.json"))
+        self.assertEqual((meta["n"], len(meta["tools_used"])), (300, k + 1))
+
+    def test_air_from_song_to_new_version_with_a_stand_in_engine(self):
+        ff("-f", "lavfi", "-i", "sine=f=440:r=48000:d=6", "-af", "volume=-6dB", "-ac", "2", os.path.join(self.d, "song.wav"))
+
+        def engine(job, args, label, log):                       # writes what it was given plus some top end
+            out = args[args.index("--out-dir") + 1]
+            for r in S.read_json(args[args.index("--request-sequence") + 1]):
+                ff("-i", r["audio"], "-f", "lavfi", "-i", "anoisesrc=c=white:r=48000:a=0.02:s=3", "-filter_complex",
+                   "[0:a]aresample=48000[a];[1:a]highpass=f=8000:p=2[n];[a][n]amix=inputs=2:normalize=0:duration=first[o]",
+                   "-map", "[o]", "-ac", "1", os.path.join(out, r["id"] + ".wav"))
+        with mock.patch.object(S, "run_cli", engine), mock.patch.object(F, "_model", lambda rel: __file__):
+            for stereo in ("lr", "mid"):
+                job = S.Job("air", {"song": self.sid, "stereo": stereo})
+                F.job_air(job)
+                job.cleanup()
+                r = job.result
+                self.assertLessEqual(r["null_db"], F.NULL_LIMIT_DB)
+                self.assertLess(r["null_after_master_db"], -20)
+                self.assertGreater(r["lift_db"]["Air"], 3)
+                self.assertEqual([len(r[k]) for k in ("bands_before", "bands_before_master", "bands_after")], [7, 7, 7])
+                self.assertGreater(r["bands_before_master"][-1], r["bands_before"][-1] + 3)
+                self.assertEqual(r["mono"]["corr_before"], 1.0)
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith(".")], [])
 
     def test_empty_prompt_and_bad_anchor_are_rejected(self):
         ff("-f", "lavfi", "-i", "sine=f=440:d=1", os.path.join(self.d, "song.wav"))
         for params in ({"song": self.sid, "prompt": "  "}, {"song": self.sid, "prompt": "!!!"},
-                       {"song": self.sid, "prompt": "sitar", "anchors": [["+", 3, 1]]}):
+                       {"song": self.sid, "prompt": "sitar", "anchors": [["+", 3, 1]]}, {"song": self.sid, "prompt": "sitar", "anchors": "5"},
+                       {"song": self.sid, "prompt": "sitar", "anchors": {"a": 1}}):
             with self.assertRaises(ValueError):
                 F.job_extract(S.Job("extract", params))
         with self.assertRaises(ValueError):

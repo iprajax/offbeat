@@ -43,8 +43,8 @@ timbre), rank-normalised so every song uses the full 0-100 range. Novelty: a Gau
 the diagonal at 4 and 2 bars; peaks at least 4 bars apart become boundaries, snapped to the nearest downbeat. Each
 segment is compared with every other along the aligned diagonal; segments that match well (≥ 0.78) share a letter.
 
-**Score comparison.** The written score's `%` section labels give times in score seconds; the audio runs 1.4 s ahead,
-so each is moved 1.4 s earlier. A score boundary counts as found when a detected boundary lies within one bar.
+**Score comparison.** The written score's `%` section labels give times in score seconds; the audio runs ahead
+of it by `song_lead()` (first chord of the score, or measured by the take check), so each is moved earlier by that. A score boundary counts as found when a detected boundary lies within one bar.
 `chance_recall` is what the same number of boundaries dropped at random would score.
 
 **Chords.** Source, best first: the written score (YuE2 songs), a transcription in `analysis.json` (songs without
@@ -64,7 +64,7 @@ voice), `lead` (its Ins voice), `chords` (block chords around middle C), `bass` 
 steps when the song has an analysed groove), `drums` (channel 10: kick 36, clap 39, closed hat 42, from the analysed
 step grids, laid on the detected beats, silent where the drum stem is). `align=audio` (default): 0 s is the start of
 the audio, so the file lines up with `song.wav` in a DAW; `align=score`: score bar 1 is at 0 s (the audio then starts
-1.4 s in). The ABC reader handles key signatures, bar accidentals, ties, tuplets, broken rhythm, chords (top note)
+`song_lead()` seconds in). The ABC reader handles key signatures, bar accidentals, ties, tuplets, broken rhythm, chords (top note)
 and multi-bar rests; every written file is read back and its note counts and tempo checked (`check.ok`).
 
 **Instrument timeline.** The CED tagger (AudioSet, 527 labels) runs over 3 s windows every 2 s, one model load per

@@ -1,10 +1,13 @@
 """Lyric lab (lab/lyriclab.py): syllables, rhyme keys and kinds, schemes with refrains, score note counts, hooks,
 rhyme suggestions, and the <100 ms budget. Pure text: no model, no audio."""
-import os, sys, time, unittest
+import os, shutil, sys, tempfile, time, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import songstudio as S  # noqa: E402
 from lab import lyriclab as L  # noqa: E402
+
+L.S = S
 
 PARDESI = """[Intro]
 
@@ -65,6 +68,12 @@ class TestSyllables(unittest.TestCase):
         self.assertEqual(L.syl_script("कहानी"), 3)
         self.assertEqual(L.syl_script("ਦਿਲ"), 1)
         self.assertEqual(L.syl_script("ਪਰਦੇਸੀ"), 3)
+
+    def test_script_nasals(self):
+        """A nasal or visarga after a short vowel closes its syllable, so the next vowel is sung, not dropped."""
+        for w, n in (("ज़िंदगी", 3), ("हिंदुस्तान", 3), ("गोविंदं", 3), ("नमः", 2), ("अहं", 2), ("स्वयं", 2), ("ॐ", 1),
+                     ("पसंद", 2), ("संसार", 2), ("कंठ", 1), ("में", 1), ("नहीं", 2), ("ਰੰਗ", 1), ("ਪੰਜਾਬ", 2)):
+            self.assertEqual(L.syllables(w, L.word_lang(w)), n, w)
 
     def test_endpoint(self):
         r = L.get_syllables({"text": "aaja ve pardesiya"})
@@ -147,7 +156,7 @@ class TestAnalyze(unittest.TestCase):
         self.assertEqual(ln[0]["fit"], "ok")
         self.assertEqual(ln[1]["fit"], "long")                         # 20 syllables on 9 notes
         self.assertEqual(ln[2]["notes"], 4)
-        self.assertAlmostEqual(ln[0]["t"], 4.0 - L.AUDIO_LEAD, places=2)   # two bars of rest at 120 BPM
+        self.assertAlmostEqual(ln[0]["t"], 4.0 - S.score_lead(ABC), places=2)   # two bars of rest at 120 BPM
         self.assertTrue(any(s["kind"] == "fit" and s["line"] == 1 for s in d["suggestions"]))
 
     def test_section_alignment(self):
@@ -174,6 +183,51 @@ class TestAnalyze(unittest.TestCase):
         for _ in range(5):
             L.analyze(text, title="Pardesi Shaam", abc=ABC)
         self.assertLess((time.time() - t) / 5, 0.1)
+
+    def test_line_without_words(self):
+        """'...', a number or an emoji before the last line made the whole panel fail with 'word is required'."""
+        for line in ("...", "1 2 3 4", "\U0001f3b5"):
+            d = L.analyze("[Verse]\n%s\nhello there" % line)
+            self.assertEqual(d["sections"][0]["scheme"], "AB")
+            self.assertNotIn("rhyme", [x["kind"] for x in d["suggestions"]])
+
+    def test_script_rhymes(self):
+        """The same couplets rhyme however they are written, also with a nasal or a doubled consonant at the end."""
+        for a, b in (("rang", "sang"), ("रंग", "संग"), ("ਰੰਗ", "ਸੰਗ"), ("ਅੱਖ", "ਵੱਖ")):
+            self.assertEqual(L.analyze("[Verse]\n%s\n%s" % (a, b))["sections"][0]["scheme"], "AA", a)
+        self.assertEqual(L.canon("ਮਾਹੀ", "gur"), L.canon("maahi", "in"))              # the h was lost
+        self.assertIsNone(L.rhyme_kind("पहा\u095c", "dev", "सदा", "dev"))              # one-piece letter = letter + dot
+        self.assertEqual(L.rhymes_for("आवा\u095b")["perfect"], L.rhymes_for("आवा\u091c\u093c")["perfect"])
+        self.assertIn("baat", L.rhymes_for("रात", "en")["perfect"])
+
+    def test_scripts_it_cannot_read(self):
+        """Urdu, Chinese, ... lines used to all rhyme with each other (AA, 100%) and share hooks."""
+        for text in ("دل کی بات\nساری رات", "你好世界\n再见朋友"):
+            d = L.analyze("[Verse]\n" + text, abc=ABC)
+            self.assertEqual((d["sections"][0]["scheme"], d["stats"]["rhymed_pct"], d["hooks"]), ("AB", 0, []))
+            self.assertEqual([x for x in d["suggestions"] if x["kind"] in ("rhyme", "fit")], [])
+        d = L.analyze("[Verse]\nدل کی بات\nدل کی بات")
+        self.assertEqual(d["sections"][0]["scheme"], "AA")
+
+    def test_long_lyric_speed(self):
+        """Every keystroke re-analyses the text: 80 unrhymed lines looked up rhymes for all 20 verses, then kept 6."""
+        text, calls = "[Verse]\ntere bina raat\nmera dil\ntera pyaar\nmeri zindagi\n" * 20, []
+        find = L.rhymes_for
+        self.addCleanup(setattr, L, "rhymes_for", find)
+        L.rhymes_for = lambda *a, **k: calls.append(a) or find(*a, **k)
+        self.assertEqual(len(L.analyze(text)["suggestions"]), 6)
+        self.assertLessEqual(len(calls), 6)
+
+    def test_score_that_is_not_utf8(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.addCleanup(setattr, S, "SONGS", S.SONGS)
+        S.SONGS = d
+        os.makedirs(os.path.join(d, "a"))
+        S.write_json(os.path.join(d, "a", "meta.json"), {"id": "a", "title": "t", "lyrics": "[Verse]\nla la"})
+        with open(os.path.join(d, "a", "score.abc"), "wb") as f:
+            f.write(ABC.replace("T:", "T:caf\u00e9").encode("latin-1"))
+        self.assertEqual(L.run_analyze({"song": "a"})["melody"]["source"], "score")
 
     def test_errors(self):
         with self.assertRaises(ValueError):

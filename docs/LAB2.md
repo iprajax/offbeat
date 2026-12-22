@@ -161,7 +161,7 @@ retune `20261205-220144-c3ed`, mashup `20261205-220757-9d67`, harmonies `2026120
 `docs/lab/insight.md`. Per-song caches in the song folder (nothing else is written there): `insight_features.json`
 (beats, SSM, chords, vector; rebuilt when `song.wav` is newer or the tool version changes), `insight_vector.json`
 (compact sounds-like vector), `insight_instruments.json` (tagger timeline), `insight.mid`. All times are seconds of
-the song's **audio** (the written score is moved 1.4 s earlier, as everywhere). Structure, chords, MIDI, similar and
+the song's **audio** (the written score is moved earlier by `S.song_lead(meta, abc)`, as everywhere). Structure, chords, MIDI, similar and
 the map are CPU only: first call on a song ≈ 1-1.5 s (features), then cached (2-20 ms; similar ≈ 0.3 s). Only the
 `instruments` job runs a model (CED tagger, engine lock).
 
@@ -260,7 +260,7 @@ steady pulse) has only `confidence: "low"`, `note`, empty `candidates`.
  suggestions: [{line?: i, kind: "fit"|"rhyme"|"hook"|"balance"|"repeat", text}]}   # at most 6
 ```
 Line times: from the take check's words where they agree with the score within 4 s, else from the score (written
-time - 1.4 s, `t_estimated: true`). Without a score and words there is no `t`.
+time - `S.score_lead(abc)`, `t_estimated: true`). Without a score and words there is no `t`.
 
 ### create
 
@@ -332,7 +332,7 @@ Stages: `Timing the lyrics` (only with `align: "always"`), `Isolating vocals` (k
 
 **Shapes.**
 - `LINE` = `{i, t0, t1, text, block, tag, source, words: [{w, t0, t1, src}]}`. Times are song seconds (same clock
-  as `song.wav`/`song.m4a` and the stems). `source`, best first: `score` (the score's vocal notes, 1.4 s lead
+  as `song.wav`/`song.m4a` and the stems). `source`, best first: `score` (the score's vocal notes, `S.song_lead`
   applied), `aligned` (forced aligner, opt-in), `heard` (take check words), `between` / `section` / `guess` (placed,
   not heard). `words[].src`: `score`, `aligned`, `heard`, `between`, `spread`. Top-level `source`: `score`, `aligned`,
   `heard`, `sections`, `aligned+heard`, `none`; `score_fit` = share of score-note time where the vocal stem is voiced

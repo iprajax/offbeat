@@ -15,7 +15,7 @@ loads the module (about 0.15-0.5 s); before that, the first call that needs a rh
   ornamented line).
 - **Hooks**: repeated phrases, how often the title is sung (whole, and as a word stem: *pardesi* inside
   *pardesiya*), and when the first hook arrives (from the take check's word timings where they agree with the
-  score, otherwise estimated from the score, 1.4 s earlier than written).
+  score, otherwise estimated from the score, earlier than written by `score_lead()`).
 - **Rhyme suggestions** for any word (Hindi/Punjabi words first for a Hindi word, English first for an English one).
 - **A few gentle suggestions** (at most six): too-long lines with the exact numbers, sections with no end rhymes (with
   candidate words), very uneven line lengths, a missing title, no repeated phrase, an overused hook.

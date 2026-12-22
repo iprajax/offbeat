@@ -38,9 +38,24 @@ class QC(unittest.TestCase):
         self.assertGreater(qc.lyric_match("[Verse]\nphir se dhadkan phir se raat\ndil ki dhun pe naache",
                                           "फिर से धड़कन फिर से रात दिल की धुन पे नाचे"), 70)
 
+    def test_romanised_the_way_people_type_it(self):
+        for text, latin in (("सपने में धड़कन नहीं लगती है।", "sapne mein dhadkan nahin lagti hai."), ("नए लिए चलिए", "naye liye chaliye"),
+                            ("कृष्ण चन्द्र ज्ञान संबंध रंग", "krishna chandra gyaan sambandh rang"), ("यह पहले रहता", "yeh pehle rehta"),
+                            ("ਅੱਖ ਦੀ ਚਾਨਣੀ ਸੱਜਣਾ", "akkh di chaanni sajjana"), ("[Verse]\nHello मुंबई é 2026", "[Verse]\nHello mumbai é 2026")):
+            self.assertEqual(qc.romanise(text), latin)
+
+    def test_a_word_placed_in_the_break_does_not_start_the_line(self):
+        words = [{"word": w, "t0": t, "t1": t + 0.3} for w, t in zip("carry me home tonight".split(), (5.1, 16.8, 17.2, 17.9))]
+        self.assertEqual(qc.line_timings("[Verse]\ncarry me home tonight", words)[0]["t"], 16.8)
+
     def test_written_repetition_is_not_a_loop(self):
         words = [{"word": w, "t0": 12 + i * 0.5, "t1": 12.4 + i * 0.5} for i, w in enumerate("ha u ha u ha u ha u".split())]
         self.assertEqual(qc.find_loops(words, allowed=qc.lyric_repeats(LYRICS), after=10), [])
+
+    def test_humming_through_an_interlude_is_not_a_loop(self):
+        words = [{"word": "Mmm", "t0": t, "t1": t + 0.4} for t in (170.4, 170.5, 174.2, 174.8, 180.6, 188.3, 188.4, 211.0, 223.2, 225.9)]
+        self.assertEqual(qc.find_loops(words), [])
+        self.assertEqual(len(qc.find_loops([dict(w, t0=10 + i, t1=10.4 + i) for i, w in enumerate(words)])), 1)
 
     def test_real_loop_found(self):
         words = [{"word": "hreem", "t0": 60 + i * 0.6, "t1": 60.5 + i * 0.6} for i in range(12)]

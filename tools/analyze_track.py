@@ -5,7 +5,8 @@
      -> <dir>/analysis.json and <dir>/report.html (emotion circumplex, timeline, layers, groove, harmony, mix)
   For library songs, <dir> can be prepared with --song <id> (uses song.wav and the cached stems).
 """
-import argparse, array, html, json, math, os, re, subprocess, sys
+import argparse, html, json, math, os, re, shutil, sys
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -23,9 +24,13 @@ def stem_files(d):
     return out
 
 
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def env100(path, af):
-    x = array.array("f", subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-af", "pan=mono|c0=0.5*c0+0.5*c1," + af,
-                                         "-ar", "4000", "-f", "f32le", "-"], capture_output=True).stdout)
+    x = emotion._decode(path, "pan=mono|c0=0.5*c0+0.5*c1," + af, sr=4000)
     e = [math.sqrt(sum(v * v for v in x[i:i + 40]) / 40) for i in range(0, len(x) - 40, 40)]
     return [0.0] + [max(0.0, e[i] - e[i - 1]) for i in range(1, len(e))]
 
@@ -47,12 +52,17 @@ def groove(d, files, bpm_hint, meter):
     if "drums" not in files:
         return {}
     dr = files["drums"]
-    K = env100(dr, "lowpass=f=120,lowpass=f=120")
-    S = env100(dr, "highpass=f=1200,lowpass=f=5000")
-    H = env100(dr, "highpass=f=7000")
-    B = env100(files["bass"], "lowpass=f=300") if "bass" in files else None
+    want = [(dr, "lowpass=f=120,lowpass=f=120"), (dr, "highpass=f=1200,lowpass=f=5000"), (dr, "highpass=f=7000")]
+    if "bass" in files:
+        want.append((files["bass"], "lowpass=f=300"))
+    with ThreadPoolExecutor(4) as pool:
+        K, S, H, B = (list(pool.map(lambda w: env100(*w), want)) + [None])[:4]
     ks = [k + s for k, s in zip(K, S)]
+    if max(ks) < 1e-3:                       # nothing above -60 dB: no drums to measure
+        return {}
     cands = tempo_of(ks)
+    if not cands[0][0]:
+        return {}
     bpm = cands[0][1]
     # prefer the octave closest to the score's tempo
     if bpm_hint:
@@ -153,12 +163,12 @@ def lyric_times(d, sr=44100):
     ch = os.path.join(d, "lyrics_chunks.json")
     if os.path.exists(ch):
         import qc
-        return [c for c in json.load(open(ch)) if len(qc.clean_words([{"word": w, "t0": 0, "t1": 1} for w in c["text"].split()])) > 2]
+        return [c for c in json.loads(read(ch)) if len(qc.clean_words([{"word": w, "t0": 0, "t1": 1} for w in c["text"].split()])) > 2]
     raw = os.path.join(d, "words.raw.json")
     if not os.path.exists(raw):
         return []
     import qc
-    words = qc.clean_words(qc.words_from_aligner(json.load(open(raw)), sr))
+    words = qc.clean_words(qc.words_from_aligner(json.loads(read(raw)), sr))
     lines, cur = [], None
     for w in words:
         if cur and w["t0"] - cur["t1"] < 1.2 and len(cur["text"]) < 60:
@@ -173,11 +183,14 @@ def lyric_times(d, sr=44100):
     return lines
 
 
-def analyse(d, title, sections_override=None):
+def analyse(d, title, sections_override=None, lead=0.0):
+    """lead = seconds the audio runs ahead of score.abc (a song made from its own score; 0 for a transcription)."""
     full = os.path.join(d, "full.wav")
     files = stem_files(d)
-    abc = open(os.path.join(d, "score.abc")).read() if os.path.exists(os.path.join(d, "score.abc")) else ""
+    abc = read(os.path.join(d, "score.abc")) if os.path.exists(os.path.join(d, "score.abc")) else ""
     chords, sections, qpm = emotion.chords_from_abc(abc) if abc else ([], [], 0)
+    chords = [(round(max(0.0, a - lead), 2), round(b - lead, 2), c) for a, b, c in chords if b > lead]
+    sections = [(n, max(0.0, t - lead)) for n, t in sections]
     km = re.search(r"^K:\s*(\S+)", abc, re.M)
     mm = re.search(r"^M:\s*(\d+/\d+)", abc, re.M)
     dur = audiolab.duration(full)
@@ -201,16 +214,18 @@ def analyse(d, title, sections_override=None):
     elif len(secs) <= 3 and len(auto) > len(secs):
         secs = auto
     meters = audiolab.analyze(full)
-    stem_levels = {k: audiolab.stats(v).get("rms") for k, v in files.items()}
-    tags = json.load(open(os.path.join(d, "tags.json"))) if os.path.exists(os.path.join(d, "tags.json")) else []
-    heard = open(os.path.join(d, "lyrics_heard.txt")).read().strip() if os.path.exists(os.path.join(d, "lyrics_heard.txt")) else ""
+    with ThreadPoolExecutor(6) as pool:
+        stem_levels = dict(zip(files, pool.map(lambda f: audiolab.stats(f)["rms"], files.values())))
+    tags = json.loads(read(os.path.join(d, "tags.json"))) if os.path.exists(os.path.join(d, "tags.json")) else []
+    heard = read(os.path.join(d, "lyrics_heard.txt")).strip() if os.path.exists(os.path.join(d, "lyrics_heard.txt")) else ""
     res = {"title": title, "duration": round(dur, 1), "key": km.group(1) if km else None,
            "meter": mm.group(1) if mm else None, "score_tempo": round(qpm, 1), "groove": g,
            "harmony": harmony(chords), "chords": chords, "sections": emotion.summarize(pts, secs, dur),
            "score_sections": score_secs, "trajectory": pts, "events": emotion.events(pts), "stats": emotion.path_stats(pts),
            "meters": meters, "stem_levels": stem_levels, "tags": tags, "lyrics": lyric_times(d),
            "lyrics_heard": heard}
-    json.dump(res, open(os.path.join(d, "analysis.json"), "w"), ensure_ascii=False, indent=1)
+    with open(os.path.join(d, "analysis.json"), "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=1)
     return res
 
 
@@ -349,13 +364,23 @@ def layers_svg(res, w=1180):
     return "".join(s)
 
 
+def unit(v, u):
+    return "–" if v is None else "%s %s" % (v, u)
+
+
+def embed(v):
+    """JSON for a <script> block: no text in it can close the tag."""
+    return json.dumps(v, ensure_ascii=False).replace("<", "\\u003c")
+
+
 def report(res, d, notes=None, compare=()):
     pts = res["trajectory"]
     m, g, st = res["meters"], res["groove"], res["stats"]
-    tiles = [("Tempo", "%s BPM" % g.get("bpm", res["score_tempo"])), ("Metre", res.get("meter") or "–"),
-             ("Key", res.get("key") or "–"), ("Length", mmss(res["duration"])), ("Loudness", "%s LUFS" % m["lufs"]),
-             ("Dynamics (LRA)", "%s LU" % m["lra"]), ("Peak-to-loudness", "%s dB" % m["plr"]),
-             ("Stereo corr.", m["corr_mean"]), ("Emotional range", "%.2f" % st["path_length"])]
+    key = html.escape(res.get("key") or "–")
+    tiles = [("Tempo", unit(g.get("bpm") or res["score_tempo"] or None, "BPM")), ("Metre", res.get("meter") or "–"),
+             ("Key", key), ("Length", mmss(res["duration"])), ("Loudness", unit(m["lufs"], "LUFS")),
+             ("Dynamics (LRA)", unit(m["lra"], "LU")), ("Peak-to-loudness", unit(m.get("plr"), "dB")),
+             ("Stereo corr.", unit(m["corr_mean"], "")), ("Emotional range", "%.2f" % st["path_length"])]
     out = ["<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>",
            "<title>%s — emotion map &amp; analysis</title><style>%s</style></head><body><main>" % (html.escape(res["title"]), CSS)]
     out.append("<h1>%s</h1><div class=sub>Track analysis and emotion map · generated locally by OffBeat</div>" % html.escape(res["title"]))
@@ -382,29 +407,30 @@ def report(res, d, notes=None, compare=()):
                        % (html.escape(c["title"]), mmss(c["duration"]), c["stats"]["v_mean"], c["stats"]["a_mean"], c["stats"]["path_length"], circumplex_svg(c, 300, True)))
         out.append("</div>")
     # groove
-    out.append("<h2>Groove</h2><div class=card><div class=sub>Tempo %s BPM (candidates %s) · %s · off-beats land at %s of the beat (%s)</div><div class=grid>"
-               % (g.get("bpm"), ", ".join(str(x) for x in g.get("tempo_candidates", [])), res.get("meter") or "",
-                  g.get("offbeat_position", "–"), g.get("swing", "–")))
+    out.append("<h2>Groove</h2><div class=card><div class=sub>%s</div><div class=grid>"
+               % ("Tempo %s BPM (candidates %s) · %s · off-beats land at %s of the beat (%s)"
+                  % (g["bpm"], ", ".join(str(x) for x in g["tempo_candidates"]), res.get("meter") or "–",
+                     g.get("offbeat_position", "–"), g.get("swing", "–")) if g else "No drums to measure."))
     for k in ("kick", "snare/clap", "hats/shaker", "bass"):
         if k in g:
             out.append("%-12s %s\n" % (k, g[k]["pattern"]))
     out.append("</div><div class=sub>X strong · x medium · . none — one bar, %d steps; folded over the whole song.</div></div>" % g.get("grid_steps", 16))
     h = res["harmony"]
     out.append("<h2>Harmony</h2><div class=card><div>Key <b>%s</b>. Most used loops: %s</div><div class='sub mono' style='margin-top:8px'>%s</div></div>"
-               % (res.get("key"), " · ".join("<b>%s</b> ×%d" % (html.escape(l["loop"]), l["count"]) for l in h["loops"]) or "–",
+               % (key, " · ".join("<b>%s</b> ×%d" % (html.escape(l["loop"]), l["count"]) for l in h["loops"]) or "–",
                   html.escape(" → ".join(h["sequence"][:40]))))
     out.append("<h2>Mix</h2><div class=card><table><tr><th>Measure</th><th>Value</th></tr>")
-    for k, v in (("Integrated loudness", "%s LUFS" % m["lufs"]), ("True peak", "%s dBTP" % m["true_peak"]),
-                 ("Loudness range", "%s LU" % m["lra"]), ("Peak-to-loudness", "%s dB" % m["plr"]),
-                 ("Stereo correlation (mean / min)", "%s / %s" % (m["corr_mean"], m["corr_min"])),
-                 ("Bands " + " / ".join(m["band_names"]), " / ".join(str(b) for b in m["bands"]) + " dB")):
+    for k, v in (("Integrated loudness", unit(m["lufs"], "LUFS")), ("True peak", unit(m["true_peak"], "dBTP")),
+                 ("Loudness range", unit(m["lra"], "LU")), ("Peak-to-loudness", unit(m.get("plr"), "dB")),
+                 ("Stereo correlation (mean / min)", "%s / %s" % (unit(m["corr_mean"], ""), unit(m["corr_min"], ""))),
+                 ("Bands " + " / ".join(m["band_names"]), " / ".join("–" if b is None else str(b) for b in m["bands"]) + " dB")):
         out.append("<tr><td>%s</td><td class=num>%s</td></tr>" % (k, v))
     out.append("<tr><td>Part levels (RMS)</td><td class=num>%s</td></tr>" % " · ".join("%s %.1f" % (k, v) for k, v in res["stem_levels"].items() if v is not None))
     out.append("</table></div>")
     if res["tags"]:
         out.append("<h2>What the tagger hears (every 10 s)</h2><div class=card><table><tr><th>Time</th><th>Top tags</th></tr>")
         for t in res["tags"]:
-            out.append("<tr><td class=num>%s</td><td>%s</td></tr>" % (mmss(t["t"]), " · ".join("%s %.2f" % (x["label"], x["score"]) for x in t["tags"][1:6])))
+            out.append("<tr><td class=num>%s</td><td>%s</td></tr>" % (mmss(t["t"]), " · ".join("%s %.2f" % (html.escape(x["label"]), x["score"]) for x in t["tags"][1:6])))
         out.append("</table></div>")
     if res["lyrics"]:
         out.append("<h2>Vocal phrases heard</h2><div class=card><table>")
@@ -422,12 +448,11 @@ def report(res, d, notes=None, compare=()):
         out.append("<tr><td class=num>%s</td><td class=num>%+.2f</td><td class=num>%+.2f</td><td>%s</td><td class=num>%s</td><td class=num>%s</td><td class=num>%s</td></tr>"
                    % (mmss(p["t"]), p["v"], p["a"], p["word"], p["loud"], p["bright"], p["onsets"]))
     out.append("</table></details></main><div id=tip></div>")
-    lyr = json.dumps(res["lyrics"], ensure_ascii=False)
-    out.append("<script>const P=%s,LY=%s,SEC=%s,D=%s;" % (json.dumps([[p["t"], p["v"], p["a"], p["word"], p["loud"]] for p in pts]), lyr,
-                                                          json.dumps([[s["section"], s["t0"], s["t1"]] for s in res["sections"]]), res["duration"]))
+    out.append("<script>const P=%s,LY=%s,SEC=%s,D=%s;" % (embed([[p["t"], p["v"], p["a"], p["word"], p["loud"]] for p in pts]), embed(res["lyrics"]),
+                                                          embed([[s["section"], s["t0"], s["t1"]] for s in res["sections"]]), res["duration"]))
     out.append("""const tip=document.getElementById('tip');function mm(t){return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')}
-function info(i){const p=P[i];const s=SEC.find(s=>p[0]>=s[1]&&p[0]<s[2]);const l=LY.filter(l=>l.t0<=p[0]+2).pop();
-return `<b>${mm(p[0])}</b> · ${s?s[0]:''}<br>feels <b>${p[3]}</b><br>valence ${p[1].toFixed(2)} · arousal ${p[2].toFixed(2)} · ${p[4]} dB`+(l&&p[0]-l.t1<4?`<br><span style="color:#9c9c9c">“${l.text}”</span>`:'')}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');function info(i){const p=P[i];const s=SEC.find(s=>p[0]>=s[1]&&p[0]<s[2]);const l=LY.filter(l=>l.t0<=p[0]+2).pop();
+return `<b>${mm(p[0])}</b> · ${s?esc(s[0]):''}<br>feels <b>${p[3]}</b><br>valence ${p[1].toFixed(2)} · arousal ${p[2].toFixed(2)} · ${p[4]} dB`+(l&&p[0]-l.t1<4?`<br><span style="color:#9c9c9c">“${esc(l.text)}”</span>`:'')}
 function show(e,h){tip.innerHTML=h;tip.style.display='block';tip.style.left=Math.min(innerWidth-330,e.clientX+14)+'px';tip.style.top=(e.clientY+14)+'px'}
 document.querySelectorAll('.hit').forEach(c=>{c.addEventListener('mousemove',e=>show(e,info(+c.dataset.i)));c.addEventListener('mouseleave',()=>tip.style.display='none')});
 const tl=document.getElementById('tl'),hit=document.getElementById('tlhit'),xh=document.getElementById('xh');
@@ -435,7 +460,8 @@ hit.addEventListener('mousemove',e=>{const r=tl.getBoundingClientRect(),sx=1180/
 let i=0,b=1e9;P.forEach((p,j)=>{const d=Math.abs(p[0]-t);if(d<b){b=d;i=j}});xh.setAttribute('x1',x);xh.setAttribute('x2',x);xh.style.display='';show(e,info(i))});
 hit.addEventListener('mouseleave',()=>{tip.style.display='none';xh.style.display='none'});</script></body></html>""")
     path = os.path.join(d, "report.html")
-    open(path, "w").write("".join(out))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(out))
     return path
 
 
@@ -444,7 +470,7 @@ def prepare_song(song_id, d):
     sd = os.path.join(ROOT, "outputs", "songs", song_id)
     os.makedirs(os.path.join(d, "rof"), exist_ok=True)
     os.makedirs(os.path.join(d, "stems"), exist_ok=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", os.path.join(sd, "song.wav"), "-ar", "44100", os.path.join(d, "full.wav")])
+    audiolab.to_wav(os.path.join(sd, "song.wav"), os.path.join(d, "full.wav"), sr=44100)
     for n in STEMS:
         src = os.path.join(sd, "stems", n + ".wav")
         dst = os.path.join(d, "rof" if n == "vocals" else "stems", n + ".wav")
@@ -452,7 +478,7 @@ def prepare_song(song_id, d):
             os.symlink(src, dst)
     abc = os.path.join(sd, "score.abc")
     if os.path.exists(abc) and not os.path.exists(os.path.join(d, "score.abc")):
-        open(os.path.join(d, "score.abc"), "w").write(open(abc).read())
+        shutil.copy(abc, os.path.join(d, "score.abc"))
 
 
 if __name__ == "__main__":
@@ -467,8 +493,8 @@ if __name__ == "__main__":
     if a.song:
         prepare_song(a.song, a.dir)
     res = analyse(a.dir, a.title, json.loads(a.sections) if a.sections else None)
-    comp = [json.load(open(os.path.join(c, "analysis.json"))) for c in a.compare]
-    notes = json.load(open(a.notes)) if a.notes else None
+    comp = [json.loads(read(os.path.join(c, "analysis.json"))) for c in a.compare]
+    notes = json.loads(read(a.notes)) if a.notes else None
     print(report(res, a.dir, notes, comp))
     g = res["groove"]
     print(json.dumps({"bpm": g.get("bpm"), "meter": res["meter"], "key": res["key"], "swing": g.get("swing"),

@@ -23,6 +23,8 @@ data in tests/test_lab_raga.py.
 """
 import array, json, math, os, re, shutil, statistics, subprocess, time
 
+from audiolab import uv_python
+
 S = None
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -958,18 +960,15 @@ def onset_strength(env):
 
 def estimate_bpm(o, lo=60.0, hi=180.0, hint=None):
     """Autocorrelation tempo of an onset strength curve at FPS, preferring the octave nearest `hint`."""
-    best = []
     n = len(o)
-    for b4 in range(int(lo * 2), int(hi * 2) + 1):
-        b = b4 / 2.0
+
+    def corr(b):
         lag = 60.0 * FPS / b
         L, f = int(lag), lag - int(lag)
-        r = sum(o[i] * (o[i + L] * (1 - f) + o[i + L + 1] * f) for i in range(0, n - L - 2, 2))
-        best.append((r, b))
-    best.sort(reverse=True)
-    bpm = best[0][1]
+        return sum(o[i] * (o[i + L] * (1 - f) + o[i + L + 1] * f) for i in range(0, n - L - 2, 2))
+    top, bpm = max((corr(b2 / 2.0), b2 / 2.0) for b2 in range(int(lo * 2), int(hi * 2) + 1))
     if hint:
-        opts = [bpm / 2, bpm, bpm * 2, bpm * 2 / 3, bpm * 3 / 2]
+        opts = [bpm / 2, bpm, bpm * 2] + [b for b in (bpm * 2 / 3, bpm * 3 / 2) if corr(b) > 0.3 * top]
         near = min(opts, key=lambda b: abs(math.log(b / hint)))
         if abs(math.log(near / hint)) < 0.08:
             bpm = near
@@ -1213,8 +1212,8 @@ def detect_taal(low_o, high_o, bpm, beats=None, levels=("beat", "half", "third")
 
 def band_envelope(path, af, sr=4000, hop=40):
     """ffmpeg-filtered mono RMS envelope at sr/hop frames per second (100 by default)."""
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-af", "aformat=channel_layouts=mono," + af,
-                        "-ar", str(sr), "-f", "f32le", "-"], capture_output=True)
+    r = subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-i", path, "-af", "aformat=channel_layouts=mono," + af,
+                        "-ar", str(sr), "-f", "f32le", "-"], capture_output=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg failed: %s" % r.stderr[-300:])
     x = array.array("f")
@@ -1239,13 +1238,9 @@ def _song(sid):
 
 def declared_keys(d, meta):
     out = []
-    try:
-        with open(os.path.join(d, "score.abc"), encoding="utf-8") as f:
-            m = re.search(r"^K:\s*([^\n%]+)", f.read(), re.M)
-        if m:
-            out.append((m.group(1).strip(), "score"))
-    except OSError:
-        pass
+    m = re.search(r"^K:\s*([^\n%]+)", S.read_text(os.path.join(d, "score.abc")), re.M)
+    if m:
+        out.append((m.group(1).strip(), "score"))
     a = S.read_json(os.path.join(d, "analysis.json"), {}) or {}
     if isinstance(a.get("key"), str) and a["key"].strip():
         out.append((a["key"].strip(), "analysis"))
@@ -1279,13 +1274,17 @@ def np_tool(job, script, args, timeout=600):
     uv = uv_bin()
     if not uv:
         raise RuntimeError("uv is not installed (brew install uv): the pitch tools need it")
-    cmd = [uv, "run", "--python", "3.12", "--with", "numpy", "python", os.path.join(ROOT, "tools", script)] + list(args)
+    cmd = uv_python(uv, "numpy") + [os.path.join(ROOT, "tools", script)] + list(args)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             start_new_session=True)
     if job is not None:
         job.proc = proc
     try:
         out = proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        S.stop_process(proc)
+        proc.communicate()
+        raise RuntimeError("%s did not finish within %d minutes" % (script, timeout // 60))
     finally:
         if job is not None:
             job.proc = None
@@ -1351,11 +1350,10 @@ def build_raga_doc(d, meta, f0, ch, tonic=None):
         raise ValueError("too little steady singing in the vocal stem (%.1f s held) to read a raga" % feat["held_s"])
     doc = analyze(feat, ch, declared_keys(d, meta), tonic, song_sections(meta), f0.get("hop") or HOP)
     doc["source"] = "vocal"
-    abc = os.path.join(d, "score.abc")
-    if os.path.exists(abc):
+    abc = S.read_text(os.path.join(d, "score.abc"))
+    if abc:
         try:
-            with open(abc, encoding="utf-8") as f:
-                sf = score_features(f.read())
+            sf = score_features(abc)
             if sf["held_s"] > 4:
                 sv = analyze(sf, None, [(sf["key_text"], "score")], None, None)
                 sv_t = analyze(sf, None, None, doc["tonic"]["pc"], None)
@@ -1436,21 +1434,17 @@ def job_taal(job):
     if job.cancel:
         raise S.Cancelled()
     a = S.read_json(os.path.join(d, "analysis.json"), {}) or {}
-    hint = (a.get("groove") or {}).get("bpm") or meta.get("bpm") or None
-    try:
-        sc_q = None
-        with open(os.path.join(d, "score.abc"), encoding="utf-8") as f:
-            mq = re.search(r"^Q:\s*1/4\s*=\s*(\d+)", f.read(), re.M)
-            sc_q = float(mq.group(1)) if mq else None
-    except OSError:
-        sc_q = None
+    measured = (a.get("groove") or {}).get("bpm")
+    asked = (re.search(r"^Q:\s*1/4\s*=\s*(\d+)", S.read_text(os.path.join(d, "score.abc")), re.M)
+             or re.search(r"(\d+)", str(meta.get("bpm") or "")))         # what was asked for, not what was played
+    asked = float(asked.group(1)) if asked else 0
     comb = [x + y for x, y in zip(low, high)]
-    bpm = float(hint) if hint else estimate_bpm(comb, hint=sc_q)
+    bpm = float(measured) if measured else estimate_bpm(comb, hint=asked)
     job.detail = "tracking beats at %.1f BPM" % bpm
     beats = track_beats(comb, 60.0 * FPS / bpm)
     job.tracker.line("__taal__ beats")
     doc = detect_taal(low, high, bpm, beats)
-    doc.update({"song": sid, "created": time.time(), "source": src, "bpm_source": "analysis" if hint else "estimated",
+    doc.update({"song": sid, "created": time.time(), "source": src, "bpm_source": "analysis" if measured else "estimated",
                 "seconds": round(time.time() - t0, 1), "version": VERSION})
     S.write_json(os.path.join(d, "taal.json"), doc)
     job.tracker.line("__taal__ match")

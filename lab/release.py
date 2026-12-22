@@ -5,7 +5,8 @@ Nothing in a pack may name a model or a studio label. Every exported file is sca
 read back with ffprobe, the first and last bytes); one hit fails the pack. Titles are cleaned for the export only:
 the library song is never renamed.
 """
-import html, json, math, os, random, re, shutil, struct, subprocess, tempfile, time, zipfile
+import html, json, math, os, random, re, shutil, struct, subprocess, tempfile, time, unicodedata, zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 import emotion
 
@@ -53,10 +54,11 @@ _L = r"[^\W\d_]"                       # one letter, any script
 # ("YuE2", "take 3", "ACE-Step"); "space", "mistake" or "unstable" do not match.
 STRICT_RE = re.compile(r"(?<!%s)(yue|ace|audio[\s._-]?cpp|stable|flamingo|soulx|remake|take)(?!%s)" % (_L, _L), re.I)
 # Free text (lyrics, description) and raw bytes: only names that cannot be ordinary words, since a lyric may well
-# say "take my hand".
-MODEL_RE = re.compile(r"(?<!%s)(yue[\s_-]?\d|ace[\s_-]?step|audio[\s._-]?cpp|stable[\s_-]?audio|(?:music|audio)[\s_-]?flamingo"
+# say "take my hand". "Ace music" in plain words is no model name: only the product's own spelling or a version is.
+ACE_MUSIC = r"(?-i:ACE Music)(?!%s)|ace[_-]?music(?!%s)|ace music(?=[\s_-]*v?\d)" % (_L, _L)
+MODEL_RE = re.compile(r"(?<!%s)(yue[\s_-]?\d|ace[\s_-]?step|" % _L + ACE_MUSIC + r"|audio[\s._-]?cpp|stable[\s_-]?audio|(?:music|audio)[\s_-]?flamingo"
                       r"|soulx|ht[\s_-]?demucs|demucs|ro[\s_-]?former|sheet[\s_-]?sage|qwen|mulacover|universr|rosvot"
-                      r"|sam[\s_-]audio|magenta[\s_-]?realtime|dettato)" % _L, re.I)
+                      r"|sam[\s_-]audio|magenta[\s_-]?realtime|dettato)", re.I)
 FREE_TAGS = ("lyrics", "comment", "description", "synopsis", "unsyncedlyrics")
 
 
@@ -249,8 +251,9 @@ STUDIO_PREFIX = re.compile(r"^\s*(remake|restyle|cover|agent edit|score|ace test
 LABEL_WORDS = {"cover", "lego", "test", "version", "fixed", "source", "take", "remake", "restyle", "repaint",
                "extend", "extended", "demo", "draft", "render", "redo"}
 TAKE_RE = re.compile(r"[\s·\-–—|,]*(?<!%s)take\s*#?\d+(\s*/\s*\d+)?(?!%s)" % (_L, _L), re.I)
-MODEL_TOKEN = re.compile(r"(?<!%s)(yue[\s_-]?\d\w*(-\d\w*)?|yue|ace[\s_-]?step([\s_-]?\d[\d.]*)?|audio[\s._-]?cpp|stable[\s_-]?audio"
-                         r"|(?:music|audio)[\s_-]?flamingo|soulx\w*|ht[\s_-]?demucs|sheet[\s_-]?sage\w*|qwen\w*|mulacover)(?!%s)" % (_L, _L), re.I)
+MODEL_TOKEN = re.compile(r"(?<!%s)(yue[\s_-]?\d\w*(-\d\w*)?|yue|ace[\s_-]?step([\s_-]?\d[\d.]*)?"
+                         r"|(?:" % _L + ACE_MUSIC + r")([\s_-]?v?\d[\d.]*)?([\s_-]?flash)?|audio[\s._-]?cpp|stable[\s_-]?audio"
+                         r"|(?:music|audio)[\s_-]?flamingo|soulx\w*|ht[\s_-]?demucs|sheet[\s_-]?sage\w*|qwen\w*|mulacover)(?!%s)" % _L, re.I)
 
 
 def clean_title(title, parent_title=None, derived=False):
@@ -275,7 +278,7 @@ def clean_title(title, parent_title=None, derived=False):
     t = TAKE_RE.sub(" ", t)
     t = MODEL_TOKEN.sub(" ", t)
     t = re.sub(r"\(\s*\)", " ", t)
-    t = re.sub(r"\s{2,}", " ", t)
+    t = re.sub(r"\s+", " ", t)
     t = re.sub(r"(\s*[·\-–—|,])+\s*$", "", t).strip()
     t = re.sub(r"^\s*([·\-–—|,]\s*)+", "", t)
     return t or "Untitled"
@@ -358,7 +361,8 @@ def disclosure(meta):
 
 def scrub(text):
     """Replace tool names in studio wording (rights reasons) with what the tool does."""
-    roles = {"yue2": "the music model", "ace_step": "the music model", "sheetsage2": "the melody transcription tool",
+    roles = {"yue2": "the music model", "ace_step": "the music model", "ace_music": "the music model",
+             "sheetsage2": "the melody transcription tool",
              "qwen3_asr": "the lyrics transcription tool", "mel_band_roformer": "the vocal separation tool",
              "htdemucs": "the stem separation tool", "dettato": "the audio-to-MIDI tool", "ced": "the tagging tool",
              "apollo": "the restoration tool", "audiocpp": "the inference engine"}
@@ -396,19 +400,18 @@ def scrub_free(text):
 
 def post_metadata(body):
     sid = body.get("song") or ""
-    d, meta, _, _ = S.load_song(sid)
-    rm = dict(meta.get("release_meta") or {})
+    new = {}
     for k in FIELDS + ("allow_words",):
         if k not in body:
             continue
         v = body[k]
         if k == "explicit":
             if v in (None, ""):
-                rm.pop(k, None)
+                new[k] = None
                 continue
             v = v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on", "explicit")
         elif k == "allow_words":
-            v = sorted(set(re.sub(r"[^a-z0-9]", "", str(w).lower()) for w in (v or []) if str(w).strip()))
+            v = sorted(set(re.sub(r"[^a-z0-9]", "", str(w).lower()) for w in (re.split(r"[\s,]+", v) if isinstance(v, str) else v or []) if str(w).strip()))
         elif k == "year":
             v = str(v or "").strip()
             if v and not re.fullmatch(r"(19|20)\d\d", v):
@@ -419,20 +422,25 @@ def post_metadata(body):
                 raise ValueError("ISRC looks like CC-XXX-YY-NNNNN (12 characters), e.g. QZ-ABC-26-00001")
         else:
             v = str(v or "").strip()
+            if k != "description":
+                v = " ".join(v.split())
             if len(v) > (5000 if k == "description" else 200):
                 raise ValueError("%s is too long" % k)
-        if v in ("", [], None):
-            rm.pop(k, None)
-        else:
-            rm[k] = v
-    meta["release_meta"] = rm
-    S.write_json(os.path.join(d, "meta.json"), meta)
-    return {"ok": True, "song": sid, "release_meta": rm, "meta": effective_meta(sid, meta)}
+        new[k] = v
+    meta = S.update_meta(sid, lambda m: m.update(release_meta={
+        k: v for k, v in dict(m.get("release_meta") or {}, **new).items() if v not in ("", [], None)}))
+    return {"ok": True, "song": sid, "release_meta": meta["release_meta"], "meta": effective_meta(sid, meta)}
 
 
 def safe_name(text):
     t = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", str(text or ""))
     return re.sub(r"\s+", " ", t).strip(" .")[:80]
+
+
+def zip_slug(title):
+    """ASCII name for the zip: it travels in a download header, which cannot carry other scripts."""
+    t = unicodedata.normalize("NFKD", S.qc.romanise(title)).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[\s-]+", "-", re.sub(r"[^\w\s-]", "", t))[:40].strip("-") or "song"
 
 
 def base_name(em):
@@ -668,7 +676,7 @@ def song_path(sid):
         if os.path.exists(wav):
             drums = os.path.join(d, "stems", "drums.wav")
             abc = os.path.join(d, "score.abc")
-            chords = emotion.chords_from_abc(open(abc, encoding="utf-8").read())[0] if os.path.exists(abc) else None
+            chords = emotion.chords_from_abc(S.read_text(abc))[0] if os.path.exists(abc) else None
             env = emotion.envelopes(wav, {"drums": drums} if os.path.exists(drums) else None)
             pts = emotion.trajectory(env, chords, 100.0)
     if not pts or len(pts) < 4:
@@ -947,10 +955,8 @@ def make_cover(sid, style=None, seed=None, allow=()):
     with open(sp, "w", encoding="utf-8") as f:
         f.write(svg)
     tool = rasterise(sp, pp)
-    meta = S.read_json(os.path.join(d, "meta.json"), meta)
-    meta["cover"] = {"style": style, "seed": seed, "file": "cover.png", "svg": "cover.svg", "created": time.time(),
-                     "title": em["title"], "artist": em["artist"]}
-    S.write_json(os.path.join(d, "meta.json"), meta)
+    S.update_meta(sid, {"cover": {"style": style, "seed": seed, "file": "cover.png", "svg": "cover.svg", "created": time.time(),
+                                  "title": em["title"], "artist": em["artist"]}})
     v = int(time.time())
     return {"song": sid, "svg_url": "/files/songs/%s/cover.svg?v=%d" % (sid, v), "png_url": "/files/songs/%s/cover.png?v=%d" % (sid, v),
             "style": style, "seed": seed, "width": COVER_PX, "height": COVER_PX, "renderer": tool,
@@ -984,7 +990,7 @@ def clipped_samples(path):
 def song_meters(wav):
     """Loudness, true peak, samples at full scale, and silence at both ends (cached per file state)."""
     st = os.stat(wav)
-    key = (wav, int(st.st_mtime), st.st_size)
+    key = (wav, st.st_mtime_ns, st.st_size)
     if key in _METER_CACHE:
         return _METER_CACHE[key]
     al = S.audiolab
@@ -996,6 +1002,8 @@ def song_meters(wav):
     ends = [float(x) for x in re.findall(r"silence_end: (-?[\d.]+)", sil)]
     head = ends[0] if starts and starts[0] <= 0.02 and ends else 0.0
     tail = dur - starts[-1] if starts and len(ends) < len(starts) else (dur - starts[-1] if starts and ends and ends[-1] >= dur - 0.05 else 0.0)
+    if m["i"] is not None and m["i"] <= -70.0:               # ebur128's floor: nothing passed its gate
+        m["i"] = None
     res = {"lufs": m["i"], "lra": m["lra"], "true_peak": m["tp"], "sample_peak": peak, "duration": round(dur, 2),
            "clipped": clipped, "flat": flat, "head_silence": round(max(0.0, head), 2), "tail_silence": round(max(0.0, tail), 2),
            "tail_db": al.tail_level(wav)}
@@ -1197,6 +1205,9 @@ def get_preview(params):
     else:
         checks.append({"id": "lyrics", "ok": True, "level": "info", "text": "Plain lyrics only: synced lyrics need a take check on this song."})
     has_cover = os.path.exists(os.path.join(d, "cover.png"))
+    pack = meta.get("release")                                # a derived version inherits its parent's: only this song's counts
+    if pack and not os.path.exists(os.path.join(d, pack.get("zip") or "?")):
+        pack = None
     checks.append({"id": "cover", "ok": True, "level": "ok" if has_cover else "info",
                    "text": "Cover art is ready (%d×%d)." % (COVER_PX, COVER_PX) if has_cover else "No cover yet: the pack draws one from the song's emotion path."})
     formats = [f for f in re.split(r"[,\s]+", str(params.get("formats") or "")) if f in S.audiolab.EXPORTS] or list(DEFAULT_FORMATS)
@@ -1204,7 +1215,7 @@ def get_preview(params):
         formats.insert(0, "wav24")
     out = {"song": sid, "files": planned_files(sid, meta, em, m, platforms, formats, stems), "checks": checks,
            "meta": em, "meters": m, "platforms": platforms, "masters": master_plan(m, platforms),
-           "ok": not any(c["level"] == "bad" for c in checks), "last_pack": meta.get("release")}
+           "ok": not any(c["level"] == "bad" for c in checks), "last_pack": pack}
     if has_cover:
         v = int(os.path.getmtime(os.path.join(d, "cover.png")))
         out["cover"] = {"png_url": "/files/songs/%s/cover.png?v=%d" % (sid, v), "svg_url": "/files/songs/%s/cover.svg?v=%d" % (sid, v)}
@@ -1319,8 +1330,8 @@ def job_release_pack(job):
     sid = p.get("song") or ""
     d, meta, _, _ = S.load_song(sid)
     al = S.audiolab
-    src_name = os.path.basename(str(p.get("source") or "song.wav"))
-    src = os.path.join(d, src_name)
+    src_name = str(p.get("source") or "song.wav")
+    src = S.song_file(sid, src_name)
     if not os.path.exists(src):
         raise ValueError("source audio not found: %s" % src_name)
     platforms = platform_list(p.get("platforms"))
@@ -1336,7 +1347,7 @@ def job_release_pack(job):
     preset = p.get("preset") if p.get("preset") in al.PRESETS else "transparent"
     em = effective_meta(sid, meta)
     if p.get("allow"):
-        em["allow_words"] = sorted(set(em["allow_words"]) | set(str(w).lower() for w in p["allow"]))
+        em["allow_words"] = sorted(set(em["allow_words"]) | set(str(w).lower() for w in ([p["allow"]] if isinstance(p["allow"], str) else p["allow"])))
     allow = em["allow_words"]
     pre = find_leaks(base_name(em), True, allow)
     if pre:
@@ -1351,7 +1362,7 @@ def job_release_pack(job):
     n_master = sum(1 for x in plan if x["target"] is not None)
     stem_files = [(n, os.path.join(d, "stems", n + ".wav")) for n in STEMS if os.path.exists(os.path.join(d, "stems", n + ".wav"))] if stems else []
     job.tracker = S.Tracker(job, [["Checking the song", 3, "__rp_checked__"], ["Cover art", 3, "__rp_cover__"],
-                                  ["Mastering for platforms", max(1, n_master * (5 + 0.06 * dur)), "__rp_mastered__"],
+                                  ["Mastering for platforms", max(1, (n_master > 0) * (4 + 0.03 * dur)), "__rp_mastered__"],
                                   ["Encoding", 3 + 0.03 * dur * len(formats) + 0.02 * dur * len(stem_files), "__rp_encoded__"],
                                   ["Leak scan and zip", 4 + 0.03 * dur * (len(plan) + len(stem_files)), None]])
     # the song's own loudness rows are replaced below by what each platform's exported file measures
@@ -1392,10 +1403,11 @@ def job_release_pack(job):
         # masters
         lrc = build_lrc(sid, meta, em)
         lyr = plain_lyrics(meta.get("lyrics"))
-        made = []
-        for i, x in enumerate(plan):
+        job.detail = "; ".join(x["label"] for x in plan)
+
+        def make(ix):
+            i, x = ix
             cancel()
-            job.detail = x["label"]
             mw = os.path.join(work, "master-%d.wav" % i)
             if x["target"] is None:
                 r = al._run(["-y", "-i", src, "-map", "0:a", "-map_metadata", "-1", "-c:a", "pcm_s24le", mw])
@@ -1403,7 +1415,9 @@ def job_release_pack(job):
                     raise RuntimeError("could not read the source: " + r.stderr[-300:])
             else:
                 al.master(src, mw, preset, x["target"], log=S.log)
-            made.append((x, mw))
+            return x, mw
+        with ThreadPoolExecutor(3) as pool:                    # a master is a chain of ffmpeg passes on about one core
+            made = list(pool.map(make, enumerate(plan)))
         job.tracker.line("__rp_mastered__")
         # exports
         audio = []                                              # (arcname, path, master plan entry, format)
@@ -1442,10 +1456,10 @@ def job_release_pack(job):
                 files.append({"name": name, "kind": "stem", "note": "WAV 24-bit, separated stem"})
         job.tracker.line("__rp_encoded__")
         # measure what was exported
-        for name, out, x, fmt in audio:
-            cancel()
-            mm = al.loudness(out)                                # every file is measured as exported, not assumed
-            clips = clipped_samples(out)
+        with ThreadPoolExecutor(3) as pool:                    # every file is measured as exported, not assumed
+            meters = list(pool.map(lambda a: (al.loudness(a[1]), clipped_samples(a[1])), audio))
+        cancel()
+        for (name, out, x, fmt), (mm, clips) in zip(audio, meters):
             ok, why = True, []
             if mm["tp"] is None or mm["tp"] > -1.0:
                 ok = False
@@ -1506,7 +1520,7 @@ def job_release_pack(job):
         leaks = []
         for arc, full in todo:
             leaks += scan_file(full, arc, allow)
-        zip_base = re.sub(r"[^\w -]", "", em["title"]).strip().replace(" ", "-")[:40] or "song"
+        zip_base = zip_slug(em["title"])
         leaks += [{"file": "(zip)", "where": "file name", "word": w} for w in find_leaks(zip_base + " " + base, True, allow)]
         if leaks:
             add_check("leak-scan", False, "bad", "Leak scan failed: " + "; ".join(
@@ -1556,13 +1570,13 @@ def job_release_pack(job):
         order = {"audio": 0, "master": 1, "stem": 2, "cover": 3, "lyrics": 4, "text": 5, "report": 6}
         files.sort(key=lambda f: (order.get(f["kind"], 9), f["name"]))
         url = "/files/songs/%s/exports/%s" % (sid, zname)
-        meta = S.read_json(os.path.join(d, "meta.json"), meta)
-        meta["release"] = {"zip": "exports/" + zname, "url": url, "created": time.time(), "platforms": platforms,
-                           "files": len(files), "bytes": os.path.getsize(zp), "title": em["title"], "artist": em["artist"],
-                           "attention": len(failed)}
-        meta.setdefault("edits", []).append({"t": time.time(), "what": "release pack built (%d files, %s)" % (
-            len(files), ", ".join(PLATFORMS[k]["name"] for k in platforms))})
-        S.write_json(os.path.join(d, "meta.json"), meta)
+
+        def built(mt):
+            mt["release"] = {"zip": "exports/" + zname, "url": url, "created": time.time(), "platforms": platforms,
+                             "files": len(files), "bytes": os.path.getsize(zp), "title": em["title"], "artist": em["artist"],
+                             "attention": len(failed)}
+            S.log_edit(mt, "release pack built (%d files, %s)" % (len(files), ", ".join(PLATFORMS[k]["name"] for k in platforms)))
+        S.update_meta(sid, built)
         job.result = {"song": sid, "url": url, "zip": "exports/" + zname, "bytes": os.path.getsize(zp), "files": files,
                       "checks": checks, "ok": not failed, "folder": base, "meta": em,
                       "lyrics": {"synced": lrc["synced"], "matched": lrc["matched"], "total": lrc["total"]}}

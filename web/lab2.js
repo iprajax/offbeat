@@ -203,12 +203,15 @@ async function editShow(force) {
   }
   $("#editAbout").innerHTML = labAbout("edit");
   if (ED.id !== m.id || force) {
-    Object.assign(ED, { id: m.id, semi: 0, bpm: null, plan: null, pErr: null, mash: null, mErr: null });
-    ED.info = null;
-    if (x2Has("songInfo")) { box.classList.add("loading"); try { ED.info = await x2Get("songInfo", { song: m.id }); } catch { } box.classList.remove("loading"); }
-    ED.bpm0 = ED.info && isNum(ED.info.bpm) ? ED.info.bpm : await songBpm(m); if (!S.cur || S.cur.id !== m.id) return;
-    ED.bpm = ED.bpm0; ED.partnerA = m.id;
-    await ensurePeaks(m.id);
+    const id = m.id; let info = null;
+    radioPreviewStop(); tempoPreview(false);
+    Object.assign(ED, { id, semi: 0, bpm: null, bpm0: null, info, plan: null, pErr: null, pLoading: false, mash: null, mErr: null, mLoading: false });
+    if (x2Has("songInfo")) { box.classList.add("loading"); try { info = await x2Get("songInfo", { song: id }); } catch { } box.classList.remove("loading"); }
+    const bpm = info && isNum(info.bpm) ? info.bpm : await songBpm(m);
+    if (S.cur && S.cur.id === id) await ensurePeaks(id);
+    if (!S.cur || S.cur.id !== id) { if (ED.id === id) ED.id = null; return; }
+    Object.assign(ED, { info, bpm0: bpm, bpm, partnerA: id }); if (ED.partnerB === id) ED.partnerB = "";
+    if (ED.partnerB) mashPlanLoad();
   }
   renderKT(); renderRadio(); renderMash();
   { const dur = m.duration || curDur(); if (dur && ED.target > dur - 10) { ED.target = dur > 200 ? 180 : dur > 100 ? 60 : Math.max(15, Math.round(dur * 0.6 / 5) * 5); } }
@@ -216,24 +219,34 @@ async function editShow(force) {
   labTick();
 }
 // ---- key & tempo
-function renderKT() {
-  const card = $("#ktCard"), m = S.cur; if (!card || !m) return;
-  const why = x2Why("keyTempo"), key = (ED.info && ED.info.key) || m.key || m.keyscale || "", b0 = ED.bpm0;
-  const lim = caps2("edit").limits || {}, maxS = Array.isArray(lim.semitones) ? lim.semitones[1] : 6, br = Array.isArray(lim.bpm_ratio) ? lim.bpm_ratio : [0.5, 1.6];
-  const ratio = b0 && ED.bpm ? ED.bpm / b0 : 1;
-  const kb = keyParse(key), toK = kb ? keyShift(key, ED.semi) : "";
+const ktRatio = () => (ED.bpm0 && ED.bpm ? ED.bpm / ED.bpm0 : 1);
+const ktBpmText = () => { const r = ktRatio(); return ED.bpm0 ? `${Math.round(ED.bpm0)} → ${Math.round(ED.bpm)} BPM · ${r >= 1 ? "+" : "−"}${Math.abs((r - 1) * 100).toFixed(0)}%` : "tempo unknown: only the key can change"; };
+const ktGoHTML = () => `<button class="btn filled small" id="ktGo" ${labAct(ED.semi || Math.abs(ktRatio() - 1) > 0.004 ? null : "Move the key or the tempo first.", x2Kind("keyTempo"))}><span class="ms">tune</span>Make this version</button>`;
+function ktKeyHTML() {
+  const m = S.cur, key = (ED.info && ED.info.key) || m.key || m.keyscale || "", kb = keyParse(key), toK = kb ? keyShift(key, ED.semi) : "";
   const piano = () => { const lit = kb ? new Set((kb.minor ? [0, 2, 3, 5, 7, 8, 10] : [0, 2, 4, 5, 7, 9, 11]).map(i => (i + kb.pc + ED.semi + 120) % 12)) : new Set(), root = kb ? (kb.pc + ED.semi + 120) % 12 : -1;
     return `<div class="mini-keys" aria-hidden="true">${Array.from({ length: 12 }, (_, i) => `<i class="${[1, 3, 6, 8, 10].includes(i) ? "blk" : "wht"}${lit.has(i) ? " lit" : ""}${i === root ? " root" : ""}" style="--i:${i}"></i>`).join("")}</div>`; };
+  return `<div class="kt-key"><div class="kt-from"><small>Now${ED.info && ED.info.key_source ? " · from the " + esc(ED.info.key_source === "measured" ? "audio" : ED.info.key_source) : ""}</small><b>${esc(key || "key unknown")}</b></div><span class="ms">arrow_forward</span><div class="kt-to"><small>After</small><b>${esc(ED.semi ? toK || semis(ED.semi) : key || "same key")}</b></div>${piano()}</div>`;
+}
+// after a slider moves: everything but the sliders, so a drag is not cut off
+function ktSync() {
+  $("#ktCard .kt-key").outerHTML = ktKeyHTML(); $("#ktGo").outerHTML = ktGoHTML();
+  $("#ktSemiVal").textContent = semis(ED.semi); $("#ktBpmVal").textContent = ktBpmText(); labTick();
+}
+function renderKT() {
+  const card = $("#ktCard"), m = S.cur; if (!card || !m) return;
+  const why = x2Why("keyTempo"), b0 = ED.bpm0;
+  const lim = caps2("edit").limits || {}, maxS = Array.isArray(lim.semitones) ? lim.semitones[1] : 6, br = Array.isArray(lim.bpm_ratio) ? lim.bpm_ratio : [0.5, 1.6];
   card.innerHTML = `<div class="lab-h"><b>Key &amp; tempo</b><span class="muted">move the song to a new key or speed</span></div>
     ${why ? offBody("Shift the whole song up or down in semitones, or change its tempo, with stretching that keeps the voice sounding natural.", why) : `
-    <div class="kt-key"><div class="kt-from"><small>Now${ED.info && ED.info.key_source ? " · from the " + esc(ED.info.key_source === "measured" ? "audio" : ED.info.key_source) : ""}</small><b>${esc(key || "key unknown")}</b></div><span class="ms">arrow_forward</span><div class="kt-to"><small>After</small><b>${esc(ED.semi ? toK || semis(ED.semi) : key || "same key")}</b></div>${piano()}</div>
+    ${ktKeyHTML()}
     <label class="stack">Key <span class="mono" id="ktSemiVal">${semis(ED.semi)}</span><input type="range" id="ktSemi" min="${-maxS}" max="${maxS}" step="1" value="${ED.semi}"></label>
-    <label class="stack">Tempo <span class="mono" id="ktBpmVal">${b0 ? `${Math.round(b0)} → ${Math.round(ED.bpm)} BPM · ${ratio >= 1 ? "+" : "−"}${Math.abs((ratio - 1) * 100).toFixed(0)}%` : "tempo unknown: set a percentage"}</span>
-      <input type="range" id="ktBpm" min="${b0 ? Math.ceil(b0 * Math.max(br[0], 0.6)) : 60}" max="${b0 ? Math.floor(b0 * Math.min(br[1], 1.4)) : 140}" step="1" value="${b0 ? Math.round(ED.bpm) : Math.round(ratio * 100)}"></label>
+    <label class="stack">Tempo <span class="mono" id="ktBpmVal">${ktBpmText()}</span>
+      <input type="range" id="ktBpm" min="${b0 ? Math.ceil(b0 * Math.max(br[0], 0.6)) : 60}" max="${b0 ? Math.floor(b0 * Math.min(br[1], 1.4)) : 140}" step="1" value="${b0 ? Math.round(ED.bpm) : 100}" ${b0 ? "" : "disabled"}></label>
     <div class="tool-row"><button class="tbtn" id="ktPrev" aria-pressed="${ED.preview}" title="Hear the new tempo now, in the browser (the key change is heard after rendering)"><span class="ms">speed</span>Preview tempo</button>
       <button class="text-btn" id="ktReset"><span class="ms">restart_alt</span>Reset</button>
       <label class="check" title="Keep the voice's character when shifting the key"><input type="checkbox" id="ktFormant" ${ED.keepFormants ? "checked" : ""}> keep the voice natural</label></div>
-    <div class="lab-go"><button class="btn filled small" id="ktGo" ${labAct(ED.semi || Math.abs(ratio - 1) > 0.004 ? null : "Move the key or the tempo first.", x2Kind("keyTempo"))}><span class="ms">tune</span>Make this version</button><span class="muted">New version.</span></div>`}
+    <div class="lab-go">${ktGoHTML()}<span class="muted">New version.</span></div>`}
     ${labStrip(x2Kind("keyTempo"), m.id)}`;
 }
 function tempoPreview(on) {
@@ -245,10 +258,11 @@ function tempoPreview(on) {
 // ---- radio edit
 async function radioPlanLoad() {
   const m = S.cur; if (!m || !x2Has("radioPlan")) return;
-  const id = m.id; ED.pLoading = true; ED.pErr = null; renderRadio();
-  try { ED.plan = await x2Get("radioPlan", { song: id, target_seconds: ED.target }); } catch (e) { ED.plan = null; ED.pErr = e.message; }
-  if (!S.cur || S.cur.id !== id) return;
-  ED.pLoading = false; renderRadio();
+  const id = m.id, target = ED.target; ED.pLoading = true; ED.pErr = null; renderRadio();
+  let plan = null, pErr = null;
+  try { plan = await x2Get("radioPlan", { song: id, target_seconds: target }); } catch (e) { pErr = e.message; }
+  if (ED.id !== id || ED.target !== target) return;
+  Object.assign(ED, { plan, pErr, pLoading: false }); if (S.cur && S.cur.id === id) renderRadio();
 }
 // normalise a cut plan: keep [{t0,t1}] and cut [{t0,t1}] spans, result length, notes
 function radioNorm(p, dur) {
@@ -303,19 +317,20 @@ function editTick() {
 }
 // ---- mashup
 async function mashPlanLoad() {
-  if (!x2Has("mashPlan") || !ED.partnerA || !ED.partnerB) { ED.mash = null; return renderMash(); }
-  const a = ED.partnerA, b = ED.partnerB; ED.mLoading = true; renderMash();
-  try { ED.mash = await x2Get("mashPlan", { a, b, fit: ED.fit || "extend" }); ED.mErr = null; } catch (e) { ED.mash = null; ED.mErr = e.message; }
-  if (ED.partnerA !== a || ED.partnerB !== b) return;
-  ED.mLoading = false; renderMash();
+  if (!x2Has("mashPlan") || !ED.partnerA || !ED.partnerB) { Object.assign(ED, { mash: null, mErr: null, mLoading: false }); return renderMash(); }
+  const a = ED.partnerA, b = ED.partnerB, fit = ED.fit; Object.assign(ED, { mErr: null, mLoading: true }); renderMash();
+  let mash = null, mErr = null;
+  try { mash = await x2Get("mashPlan", { a, b, fit: fit || "extend" }); } catch (e) { mErr = e.message; }
+  if (ED.partnerA !== a || ED.partnerB !== b || ED.fit !== fit) return;
+  Object.assign(ED, { mash, mErr, mLoading: false }); renderMash();
 }
 function renderMash() {
   const card = $("#mashCard"), m = S.cur; if (!card || !m) return;
   const why = x2Why("mashJob");
-  if (ED.partnerB && !songById(ED.partnerB)) { ED.partnerB = ""; ED.mash = null; }      // the partner was deleted
+  if (ED.partnerB && !songById(ED.partnerB)) Object.assign(ED, { partnerB: "", mash: null, mErr: null, mLoading: false });      // the partner was deleted
   if (ED.partnerA && !songById(ED.partnerA) && S.cur) ED.partnerA = S.cur.id;
   const A = songById(ED.partnerA), B = songById(ED.partnerB), p = ED.mash || {};
-  const side = (s, role, icon) => `<div class="mash-side"><span class="ms">${icon}</span><div><small>${role}</small><b>${s ? esc(s.title) : "—"}</b><span class="mono muted">${s ? [s.bpm ? s.bpm + " BPM" : "", s.key || ""].filter(Boolean).join(" · ") : ""}</span></div></div>`;
+  const side = (s, role, icon) => `<div class="mash-side"><span class="ms">${icon}</span><div><small>${role}</small><b>${s ? esc(s.title) : "—"}</b><span class="mono muted">${s ? esc([s.bpm ? s.bpm + " BPM" : "", s.key || ""].filter(Boolean).join(" · ")) : ""}</span></div></div>`;
   const shift = pickNum(p, "shift", "semitones"), tr = pickNum(p, "time_ratio", "tempo_ratio"), sp = pickNum(p, "stretch_pct");
   const fitNotes = [];
   if (p.a_key && p.b_key) fitNotes.push(`Vocal ${esc(p.a_key)} → ${esc(p.vocal_key_after || p.b_key)}, over music in ${esc(p.b_key)}.`);
@@ -328,7 +343,7 @@ function renderMash() {
     <label class="stack">Music from (B)${songPicker("mashB", ED.partnerB, { none: "Pick the instrumental…", exclude: ED.partnerA, label: "Music from" })}</label>
     <div class="mash-pair">${side(A, "A · vocals", "mic")}<span class="ms mash-plus">add</span>${side(B, "B · music", "piano")}</div>
     ${ED.mErr ? labErr(ED.mErr) : ED.mLoading ? `<div class="lab-loading"><span class="ms">progress_activity</span>Matching key and tempo…</div>` : ED.mash ? `<div class="mash-fit">${isNum(shift) ? `<span class="tagx">vocal ${semis(shift)}</span>` : ""}${isNum(tr) ? `<span class="tagx">tempo ×${tr.toFixed(3)}</span>` : ""}${fitNotes.map(n => `<div class="muted small">${n}</div>`).join("")}${asList(p.notes || p.warnings).map(n => `<div class="muted small">${esc(n)}</div>`).join("")}</div>` : ""}
-    <div class="stack">When the vocal is longer<div class="seg small" id="mashFit" role="radiogroup">${[["extend", "Lengthen the music"], ["trim", "Fade the vocal"]].map(([v, l]) => `<button data-v="${v}" class="${(ED.fit || "extend") === v ? "on" : ""}" role="radio" aria-checked="${(ED.fit || "extend") === v}">${l}</button>`).join("")}</div></div>
+    <div class="stack">When the vocal is longer<div class="seg small" id="mashFit" role="radiogroup" aria-label="When the vocal is longer">${[["extend", "Lengthen the music"], ["trim", "Fade the vocal"]].map(([v, l]) => `<button data-v="${v}" class="${(ED.fit || "extend") === v ? "on" : ""}" role="radio" aria-checked="${(ED.fit || "extend") === v}">${l}</button>`).join("")}</div></div>
     <div class="lab-go"><button class="btn filled small" id="mashGo" ${labAct(!ED.partnerB ? "Pick the song whose music to use." : ED.partnerA === ED.partnerB ? "Pick two different songs." : ED.mErr ? "These two songs cannot be matched." : null, x2Kind("mashJob"))}><span class="ms">join</span>Make the mashup</button><span class="muted">New version of B.</span></div>`}
     ${labStrip(x2Kind("mashJob"), "")}`;
 }
@@ -351,8 +366,8 @@ $("#editView").addEventListener("click", e => {
 });
 $("#editView").addEventListener("input", e => {
   const t = e.target;
-  if (t.id === "ktSemi") { ED.semi = Number(t.value); renderKT(); $("#ktSemi").focus(); }
-  if (t.id === "ktBpm") { if (ED.bpm0) ED.bpm = Number(t.value); else ED.ratio = Number(t.value) / 100; if (ED.preview) tempoPreview(true); const v = $("#ktBpmVal"), r = ED.bpm0 ? ED.bpm / ED.bpm0 : ED.ratio || 1; v.textContent = ED.bpm0 ? `${Math.round(ED.bpm0)} → ${Math.round(ED.bpm)} BPM · ${r >= 1 ? "+" : "−"}${Math.abs((r - 1) * 100).toFixed(0)}%` : `${Math.round(r * 100)}% speed`; const g = $("#ktGo"); if (g && g.dataset.off === "1" && Math.abs(r - 1) > 0.004) renderKT(); }
+  if (t.id === "ktSemi") { ED.semi = Number(t.value); ktSync(); }
+  if (t.id === "ktBpm") { ED.bpm = Number(t.value); if (ED.preview) tempoPreview(true); ktSync(); }
 });
 $("#editView").addEventListener("change", e => {
   const t = e.target;
@@ -377,7 +392,7 @@ function harmRender() {
     ${why ? offBody("Adds a third, a fifth or an octave above or below the lead vocal, moving with the scale of the song (not a fixed interval), and mixes them in under the lead.", why) : `
     <div class="harm-grid"><div class="harm-stack" aria-hidden="true">${["octave_up", "fifth_up", "third_up", "lead", "third_down", "sixth_down", "octave_down"].map(v => v === "lead" ? `<div class="hs lead"><span>lead</span></div>` : `<div class="hs${HARM.voices.includes(v) ? " on" : ""}"><span>${esc((HARM_VOICES.find(x => x[0] === v) || [])[1] || "")}</span></div>`).join("")}</div>
       <div class="harm-opts"><div class="stack">Voices<div class="chips" id="harmVoices">${HARM_VOICES.map(([k, l]) => `<button type="button" class="chip${HARM.voices.includes(k) ? " on" : ""}" data-v="${k}" aria-pressed="${HARM.voices.includes(k)}">${esc(l)}</button>`).join("")}</div></div>
-        <div class="stack">Where<div class="seg small" id="harmWhere" role="radiogroup">${[["chorus", "Choruses"], ["sung", "All sung parts"], ["all", "Everywhere"]].map(([v, l]) => `<button data-v="${v}" class="${HARM.where === v ? "on" : ""}" role="radio" aria-checked="${HARM.where === v}">${l}</button>`).join("")}</div></div>
+        <div class="stack">Where<div class="seg small" id="harmWhere" role="radiogroup" aria-label="Where to add harmonies">${[["chorus", "Choruses"], ["sung", "All sung parts"], ["all", "Everywhere"]].map(([v, l]) => `<button data-v="${v}" class="${HARM.where === v ? "on" : ""}" role="radio" aria-checked="${HARM.where === v}">${l}</button>`).join("")}</div></div>
         <div class="row2"><label class="stack">Level <span class="mono" id="harmLvl">${HARM.level} dB</span><input type="range" id="harmLevel" min="-24" max="0" step="1" value="${HARM.level}"></label>
           <label class="stack">Spread <span class="mono" id="harmPanV">${HARM.pan}%</span><input type="range" id="harmPan" min="0" max="100" step="5" value="${HARM.pan}"></label></div></div></div>
     <div class="lab-go"><button class="btn filled small" id="harmGo" ${labAct(!stack.length ? "Pick at least one voice." : null, x2Kind("harmonies"))}><span class="ms">queue_music</span>Add harmonies</button><span class="muted">New version. ${stack.map(s => s[2]).join(" ")}</span></div>`}

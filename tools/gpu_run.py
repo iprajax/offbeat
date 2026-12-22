@@ -1,5 +1,5 @@
 """Run a command while holding the studio's engine lock, so it never overlaps a studio job or another model run.
-  python3 tools/gpu_run.py audiocpp_cli --task ... (any command)"""
+  python3 tools/gpu_run.py engine/audiocpp_cli --task ... (any command)"""
 import fcntl, os, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 os.makedirs(os.path.join(ROOT, "outputs"), exist_ok=True)

@@ -13,6 +13,12 @@ LICENSES = {
     "ace_step": {"name": "ACE-Step 1.5", "license": "MIT", "outputs": "yes",
                  "note": "Code and weights MIT; commercial use of outputs allowed.",
                  "url": "https://github.com/ace-step/ACE-Step-1.5"},
+    "ace_music": {"name": "ACE Music v1 Flash", "license": "ACE Music v1 Flash Community License", "outputs": "revenue",
+                  "note": "Commercial use is free while your yearly revenue, affiliates included, is US$500,000 or less; "
+                          "above that TimeDomain sells a separate licence. No claim on your songs. Do not imitate real "
+                          "singers without consent, train other models on the output, or sell it as a generation "
+                          "service. Apps built on it must show an ACE Music link. Checked 2026-12-22.",
+                  "url": "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE"},
     "sheetsage2": {"name": "SheetSage2", "license": "CC BY-NC 4.0", "outputs": "no",
                    "note": "Melody transcription for covers; no creator waiver. Treat transcribed melodies as non-commercial.",
                    "url": "https://huggingface.co/audio-cpp/SheetSage2-GGUF"},
@@ -54,10 +60,12 @@ PLATFORMS = [
 ]
 
 
+def engine_key(meta):
+    return meta["engine"] if meta.get("engine") in ("ace_step", "ace_music", "mulacover") else "yue2"
+
+
 def engines_used(meta):
-    used = ["audiocpp"]
-    eng = meta.get("engine") or "yue2"
-    used.append(eng if eng in ("ace_step", "mulacover") else "yue2")
+    used = ["audiocpp", engine_key(meta)]
     if meta.get("kind") == "cover" or meta.get("source_upload"):
         used += ["sheetsage2", "qwen3_asr", "mel_band_roformer"]
     for t in meta.get("tools_used") or []:
@@ -79,6 +87,11 @@ def commercial(meta, lineage_flags=()):
             if light == "green":
                 light = "amber"
             reasons.append("%s: OK for individual creators; companies need a licence." % lic["name"])
+        elif lic.get("outputs") == "revenue":
+            if light == "green":
+                light = "amber"
+            reasons.append("%s: OK to sell while your yearly revenue (affiliates included) is US$500,000 or less; "
+                           "above that you need a licence from TimeDomain." % lic["name"])
         elif lic.get("outputs") == "check":
             if light == "green":
                 light = "amber"
@@ -120,7 +133,8 @@ def provenance(meta, edits=None):
         "model": meta.get("model"),
         "vae": meta.get("vae"),
         "seed": meta.get("seed"),
-        "settings": {k: meta.get(k) for k in ("cot", "steps", "guidance", "sampling", "max_seconds", "route", "lora")
+        "settings": {k: meta.get(k) for k in ("cot", "steps", "guidance", "sampling", "max_seconds", "route", "lora",
+                                               "loop_depth", "decoder", "flash_lora", "rendered_by")
                      if meta.get(k) not in (None, "", {})},
         "style_prompt": meta.get("style"),
         "lyrics": meta.get("lyrics"),
@@ -138,7 +152,7 @@ def provenance(meta, edits=None):
 
 
 def disclosure_text(meta):
-    eng = LICENSES[meta.get("engine") if meta.get("engine") in ("ace_step", "mulacover") else "yue2"]["name"]
+    eng = LICENSES[engine_key(meta)]["name"]
     a = (meta.get("authorship") or {})
     human = [k for k, v in a.items() if isinstance(v, str) and v.startswith("human")]
     if human:

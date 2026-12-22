@@ -101,17 +101,19 @@ function labJobFill(el, j) {
   set(".jt", j.title || jobWord(j)); set(".st-name", labJobText(j));
   el.querySelector(".st-name").title = j.status === "failed" ? j.error : "";
   set(".eta", j.status === "running" ? `${j.eta != null && !wait ? "about " + fmt(j.eta) + " left · " : ""}${fmt(j.elapsed)} so far` : "");
-  el.querySelector(".bar i").style.width = Math.round((j.progress || 0) * 100) + "%";
+  const pc = Math.round((j.progress || 0) * 100), bar = el.querySelector(".bar"); bar.firstChild.style.width = pc + "%"; bar.setAttribute("aria-valuenow", pc);
 }
 function labJobEl(j) {
   const el = document.createElement("div"), failed = j.status === "failed";
   el.innerHTML = `<span class="jt"></span><button class="icon-btn small" ${failed ? `data-dismiss="${j.id}" aria-label="Dismiss" title="Dismiss"` : `data-cancel="${j.id}" aria-label="Stop this job" title="${j.status === "running" ? "Stop" : "Remove from the queue"}"`}><span class="ms">close</span></button>
-    <div class="js"><span class="st-name"></span><span class="eta"></span></div><div class="bar" role="progressbar" aria-label="Progress"><i></i></div>`;
+    <div class="js"><span class="st-name"></span><span class="eta" aria-live="off"></span></div><div class="bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>`;
   labJobFill(el, j);
   return el;
 }
 // <div class="lab-jobs" data-kinds="a,b" data-song="<id>|"> fills itself from the queue; [data-lock] buttons wait for it
 function labTick() {
+  const active = S.jobs.filter(labActive).map(j => j.id).join();
+  if (S.cur && LAB.jobKey !== active) { LAB.jobKey = active; labJobsMoved(S.cur); }
   $$(".lab-jobs").forEach(box => {
     const sid = box.dataset.song || null, all = labJobsOf(box.dataset.kinds.split(","), sid);
     const list = all.filter(labActive).concat(all.filter(j => j.status === "failed" && !S.dismissed.has(j.id)).slice(-1));
@@ -127,7 +129,15 @@ function labTick() {
     else if (busy && b.title !== BUSY) { b.dataset.title0 = b.title; b.title = BUSY; }
     else if (!busy && b.title === BUSY) { b.title = b.dataset.title0 || ""; }
   });
-  if (EMO.view === "emotion" && typeof understandTick === "function") understandTick();
+  if (EMO.view === "emotion") emoProgress();
+}
+// "Splitting…", "Checking…" and "Analyzing…" follow the queue: redraw what says so when a job starts or ends
+function labJobsMoved(m) {
+  if (EMO.view === "arrange" && m.has_audio) { renderStemRows(); renderQC(); }
+  if (EMO.view !== "emotion" || m.has_analysis || !m.has_audio) return;
+  if (EMO.sub === "map") emoEmpty("none");
+  if (EMO.sub === "understand") renderGenreMatch();
+  if (EMO.sub === "arc") arcViewShow();
 }
 document.addEventListener("click", e => { if (e.target.closest(".lab-job")) jobClick(e); });
 const labStrip = (kinds, sid) => `<div class="lab-jobs" data-kinds="${kinds}" data-song="${sid || ""}" aria-live="polite"></div>`;

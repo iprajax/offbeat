@@ -27,19 +27,24 @@ $("#atlasBtn").onclick = () => (LAB.atlasOpen ? atlasClose() : atlasOpen());
 $("#bAtlas").onclick = () => { const g = (ATL.all || []).find(x => x.name && B.genre && x.name.toLowerCase() === B.genre.toLowerCase()); atlasOpen(g ? g.slug : undefined); };
 
 async function atlasLoadList() {
+  const q = ATL.q; let list = null, err = null;
   try {
-    const d = await labGet("genre", "genres", ATL.q ? { q: ATL.q } : null);
-    ATL.genres = d.genres || []; if (!ATL.q) { ATL.all = ATL.genres; ATL.families = d.families || [...new Set(ATL.genres.map(g => g.family).filter(Boolean))]; }
-    ATL.err = null;
-  } catch (e) { ATL.err = e.message; ATL.genres = ATL.genres || []; }
+    const d = await labGet("genre", "genres", q ? { q } : null);
+    list = d.genres || []; if (!q) { ATL.all = list; ATL.families = d.families || [...new Set(list.map(g => g.family).filter(Boolean))]; }
+  } catch (e) { err = e.message; }
+  if (ATL.q !== q) return;
+  ATL.genres = list || ATL.genres || []; ATL.err = err;
   if (LAB.atlasOpen && ATL.page === "list") atlasBody();
 }
 async function atlasLoadGenre(slug) {
   ATL.loading = true; ATL.entry = null; ATL.variant = 0; atlasBody();
-  try { ATL.entry = await labGet("genre", "genre", { slug }); ATL.gErr = null; } catch (e) { ATL.gErr = e.message; }
+  if (document.activeElement === document.body) $("#gpBack").focus({ preventScroll: true });
+  let entry = null, gErr = null;
+  try { entry = await labGet("genre", "genre", { slug }); } catch (e) { gErr = e.message; }
   if (ATL.slug !== slug) return;
-  ATL.loading = false; const t = (ATL.entry || {}).tempo || []; ATL.bpm = Number(t[2] || t[0]) || 100;
-  await kitsLoad(); atlasBody(); $("#center").scrollTop = 0;
+  Object.assign(ATL, { entry, gErr, loading: false }); const t = (entry || {}).tempo || []; ATL.bpm = Number(t[2] || t[0]) || 100;
+  await kitsLoad(); if (ATL.slug !== slug || !LAB.atlasOpen) return;
+  atlasBody(); $("#center").scrollTop = 0;
 }
 async function atlasLoadProfiles() {
   try { ATL.profiles = (await labGet("genre", "profiles")).profiles || []; ATL.pErr = null; } catch (e) { ATL.pErr = e.message; ATL.profiles = ATL.profiles || []; }
@@ -55,7 +60,7 @@ function atlasRender() {
     return;
   }
   box.innerHTML = `<header class="atlas-head"><button class="icon-btn" id="atlasBack" aria-label="Close the atlas" title="Back to ${S.cur ? "the song" : "the start"} (Esc)"><span class="ms">arrow_back</span></button><h2>Genre atlas</h2>
-      <div class="seg small" id="atlasTabs" role="tablist"><button data-p="list" role="tab">Genres</button><button data-p="profiles" role="tab">Your DNA profiles</button></div><span class="grow"></span>
+      <div class="seg small" id="atlasTabs" role="tablist" aria-label="Atlas pages"><button data-p="list" role="tab">Genres</button><button data-p="profiles" role="tab">Your DNA profiles</button></div><span class="grow"></span>
       <div class="search"><span class="ms">search</span><input id="atlasQ" type="search" placeholder="Search genres, instruments, moods" aria-label="Search the atlas" value="${esc(ATL.q)}"></div></header>
     <div id="atlasBody"></div>${labAbout("genre")}`;
   atlasBody();
@@ -63,6 +68,7 @@ function atlasRender() {
 function atlasBody() {
   const box = $("#atlasBody"); if (!box) return;
   $$("#atlasTabs button").forEach(b => { const on = b.dataset.p === (ATL.page === "profiles" ? "profiles" : "list"); b.classList.toggle("on", on); b.setAttribute("aria-selected", on); });
+  syncTabStops();
   if (SEQ.run && SEQ.run.pat.owner === "atlas") seqStop();
   if (ATL.page === "profiles") return atlasProfiles(box);
   if (ATL.page === "genre") return atlasGenre(box);
@@ -137,10 +143,11 @@ function atlasGenre(box) {
   const fusChip = x => { const hit = (ATL.all || []).find(a => a.slug === x || (a.name || "").toLowerCase() === x.toLowerCase()); return hit ? `<button class="chip" data-slug="${esc(hit.slug)}" title="Open ${esc(hit.name)}">${esc(hit.name)}<span class="ms">arrow_forward</span></button>` : `<span class="chip static">${esc(words(x))}</span>`; };
   const fus = fusRows.some(f => f.how) ? `<ul class="rl fus">${fusRows.map(f => `<li>${fusChip(f.to)}${f.how ? `<span>${esc(f.how)}</span>` : ""}</li>`).join("")}</ul>` : fusRows.length ? `<div class="chips">${fusRows.map(f => fusChip(f.to)).join("")}</div>` : "";
   const prod = isObj(g.production) ? `<div class="mgrid prod">${["lufs", "low_end", "width", "tone"].filter(k => g.production[k] != null).map(k => `<div class="mcell"><i>${{ lufs: "Loudness", low_end: "Low end", width: "Width", tone: "Tone" }[k]}</i><span>${esc(asText(g.production[k]))}${k === "lufs" && isNum(g.production[k]) ? " LUFS" : ""}</span></div>`).join("")}</div>${g.production.signature_fx ? `<div class="stack">Signature effects${rich(g.production.signature_fx)}</div>` : ""}` : rich(g.production);
-  const langs = LANGUAGES.map(l => `<option value="${l}" ${l === (B.lang || "") ? "selected" : ""}>${l}</option>`).join("");
+  const keep = $("#gpTopic") ? { t: $("#gpTopic").value, l: $("#gpLang").value } : { t: "", l: B.lang || "" };
+  const langs = LANGUAGES.map(l => `<option value="${l}" ${l === keep.l ? "selected" : ""}>${l}</option>`).join("");
   const whyUse = labWhy("genre", { get: "suggest", model: false });
   box.innerHTML = back + `<div class="gp-title"><div><h2>${esc(g.name || g.slug)}</h2><div class="muted">${esc(g.family || "")}${asList(g.aka).length ? " · also called " + esc(asList(g.aka).join(", ")) : ""}</div></div>
-      <div class="gp-use"><input type="text" id="gpTopic" placeholder="What is the song about? (optional)" aria-label="Song topic" maxlength="120"><select id="gpLang" aria-label="Language"><option value="">Any language</option>${langs}</select>
+      <div class="gp-use"><input type="text" id="gpTopic" placeholder="What is the song about? (optional)" aria-label="Song topic" maxlength="120" value="${esc(keep.t)}"><select id="gpLang" aria-label="Language"><option value="">Any language</option>${langs}</select>
         <button class="btn filled" id="gpUse" ${whyUse ? `disabled title="${esc(whyUse)}"` : ""}><span class="ms">auto_awesome</span>Use this genre</button></div></div>
     <div class="gp-grid">
       <section class="lab-card"><div class="lab-h"><b>Tempo and feel</b></div>
@@ -245,7 +252,7 @@ $("#atlas").addEventListener("click", async e => {
   const tb = t.closest("#atlasTabs button"); if (tb) { ATL.page = tb.dataset.p; atlasBody(); if (ATL.page === "profiles") atlasLoadProfiles(); return; }
   const fm = t.closest("#atlasFam .chip"); if (fm) { ATL.family = fm.dataset.f; return atlasBody(); }
   const md = t.closest("#atlasMode button"); if (md) { ATL.mode = md.dataset.m; return atlasBody(); }
-  if (t.closest("#gpBack")) { ATL.page = "list"; ATL.slug = null; return atlasBody(); }
+  if (t.closest("#gpBack")) { const s = ATL.slug; ATL.page = "list"; ATL.slug = null; atlasBody(); const from = $(`#atlasBody [data-slug="${CSS.escape(s || "")}"]`); if (from) from.focus(); return; }
   const hit = t.closest("#gpGrid [data-hit]"); if (hit) { const r = ATL.rows[Number(hit.dataset.hit)]; if (r) seqHit(r.piece, 0, 1); return; }
   if (t.closest("#gpPlay")) return SEQ.run ? seqStop() : atlasPlay();
   if (t.closest("#gpCopy")) return navigator.clipboard.writeText($("#gpPrompt").textContent).then(() => toast("Style line copied"), () => toast("Copy blocked by the browser"));

@@ -117,13 +117,13 @@ function emoSongChanged() {
 async function emoLoad() {
   const m = S.cur; if (!m || EMO.view !== "emotion" || EMO.sub !== "map") return;
   emoCompareOptions();
-  if (!m.has_audio) return emoEmpty("score");
+  if (!m.has_audio) { $("#emoLoading").hidden = true; return emoEmpty("score"); }
   const id = m.id;
   if (!(EMO.data && EMO.id === id)) {
     $("#emoLoading").hidden = false;
     const d = await emoFetch(id);
-    $("#emoLoading").hidden = true;
     if (!S.cur || S.cur.id !== id) return;
+    $("#emoLoading").hidden = true;
     if (!d) { emoEmpty("none"); emoRender2D(); return; }
     EMO.data = d; EMO.prep = emoPrep(d, m.duration); EMO.drawnFor = "";
   }
@@ -143,13 +143,13 @@ function emoEmpty(kind) {
   $("#emoAnalyze").onclick = emoAnalyze;
   emoProgress();
 }
-const emoJobFor = id => S.jobs.find(j => j.kind === "analyze" && (j.status === "running" || j.status === "queued") && ((j.params && j.params.song === id) || j.id === EMO.job));
+const emoJobFor = id => labBusy(["analyze"], id);
 async function emoAnalyze() {
   if (!S.cur) return;
   const b = $("#emoAnalyze"); if (b) { b.disabled = true; b.lastChild.textContent = "Starting…"; }
   const job = await submit("analyze", { song: S.cur.id }, "Emotion · " + S.cur.title);
   if (!job) { if (b) { b.disabled = false; b.lastChild.textContent = "Analyze emotion"; } return; }
-  EMO.job = job.id; emoProgress();
+  emoProgress();
 }
 function emoProgress() {
   const p = $("#emoProg"); if (!p || !S.cur) return;
@@ -160,11 +160,11 @@ function emoProgress() {
 }
 // called by the job poller when an analyze job finishes
 async function emoJobDone(j) {
-  const sid = (j.result || {}).song || (j.params || {}).song;
+  const sid = (j.result || {}).song || j.song, cur = S.cur;
   EMO.cache.delete(sid);
-  if (S.cur && S.cur.id === sid) {
-    try { S.cur = await api("/api/songs/" + sid); } catch { }
-    EMO.id = null; emoSongChanged();
+  const m = cur && cur.id === sid && await api("/api/songs/" + sid).catch(() => cur);
+  if (m && S.cur.id === sid) {
+    S.cur = m; EMO.id = null; emoSongChanged();
     if (typeof labEmoSub === "function" && EMO.view === "emotion") labEmoSub(EMO.sub, true);
     toast("Emotion map ready", EMO.view === "emotion" ? null : "Open", () => emoSetView("emotion"), { icon: "blur_on" });
   } else toast("Emotion map ready: " + (j.title || ""), "Open", async () => { await selectSong(sid); emoSetView("emotion"); }, { icon: "blur_on" });
@@ -173,7 +173,7 @@ async function emoJobDone(j) {
 // ------------------------------------------------------------------ playback tick (called from app.js tickOnce: only while playing, or once on seek/pause)
 function emoVisible() { return EMO.view === "emotion" && EMO.sub === "map" && !document.hidden && !$("#emotionView").hidden && !!S.cur && !!EMO.prep; }
 function emoTick() {
-  if (!emoVisible()) { emoProgress(); return; }
+  if (!emoVisible()) return;
   const t = audio.currentTime || 0;
   if (EMO.map) EMO.map.tick(t);
   if (EMO.tl) EMO.tl.head(t);
@@ -236,7 +236,8 @@ function emoCompareOptions() {
   const extra = EMO.cmpExtra ? `<option value="url:${esc(EMO.cmpExtra.url)}">${esc(EMO.cmpExtra.title)}</option>` : "";
   sel.title = list.length || extra ? "Overlay another song's emotion path" : "No other songs have an emotion map yet";
   sel.innerHTML = `<option value="">${list.length || extra ? "Compare with…" : "Compare…"}</option>` + list.map(s => `<option value="${s.id}">${esc(s.title)}</option>`).join("") + extra;
-  sel.value = EMO.cmpId && [...sel.options].some(o => o.value === EMO.cmpId) ? EMO.cmpId : "";
+  if (![...sel.options].some(o => o.value === EMO.cmpId)) { EMO.cmpId = ""; EMO.cmp = null; }      // the compared song is the open one now, or deleted
+  sel.value = EMO.cmpId || "";
   sel.disabled = !list.length && !extra;
 }
 $("#emoCompare").onchange = () => emoCompare($("#emoCompare").value);
@@ -246,6 +247,7 @@ async function emoCompare(v) {
   let d, title, url;
   if (v.startsWith("url:")) { url = v.slice(4); try { d = await (await fetch(url)).json(); } catch { } title = (EMO.cmpExtra && EMO.cmpExtra.title) || (d && d.title) || "Reference"; }
   else { d = await emoFetch(v); const s = S.songs.find(x => x.id === v); title = s ? s.title : "another song"; }
+  if (EMO.cmpId !== v) return;
   if (!d || !d.trajectory) { toast("That song's emotion map could not be loaded"); EMO.cmpId = ""; emoCompareOptions(); return; }
   EMO.cmp = { d, title, url, prep: emoPrep(d) };
   emoCompareOptions(); emoLegend(); emoRender2D();
@@ -282,7 +284,7 @@ function emoTimeline() {
       tip.innerHTML = `<b class="mono">${fmt(t)}</b> · ${esc(sec ? sec.section : "")} · ${esc(p.word || "")}<br><span style="color:${A_COL}">A ${sgn(p.a)}</span> · <span style="color:${V_COL}">V ${sgn(p.v)}</span> · ${Math.round(p.loud)} dB${extra}`; emoTipAt(tip, e);
     },
   });
-  $("#emoTlLegend").innerHTML = `<span><i class="sw" style="background:${A_COL}"></i>arousal</span><span><i class="sw" style="background:${V_COL}"></i>valence</span>${EMO.cmp ? `<span><i class="sw dash"></i>${esc(EMO.cmp.title)}</span>` : ""}<span class="tri">▲ build · <span style="color:#a0806a">▲</span> release</span>`;
+  $("#emoTlLegend").innerHTML = `<span><i class="sw" style="background:${A_COL}"></i>arousal</span><span><i class="sw" style="background:${V_COL}"></i>valence</span>${EMO.cmp ? `<span><i class="sw dash"></i>${esc(EMO.cmp.title)}</span>` : ""}<span><span class="tri">▲</span> build · <span style="color:#a0806a">▲</span> release</span>`;
 }
 function emoGroove() {
   const g = (EMO.data && EMO.data.groove) || {}, rows = Object.keys(g).filter(k => g[k] && Array.isArray(g[k].grid));

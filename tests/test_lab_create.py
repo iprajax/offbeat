@@ -1,6 +1,6 @@
 """Create lab tests: hum to song maths (tempo, key, grid, score), melody agreement, take-farm ranking, prompt coach.
 Stdlib unittest; no model runs unless LAB_SLOW=1. Run: python3 -m unittest tests.test_lab_create -v"""
-import json, os, random, re, subprocess, sys, tempfile, unittest
+import json, os, random, re, shutil, subprocess, sys, tempfile, time, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -31,6 +31,10 @@ class Keys(unittest.TestCase):
         self.assertEqual(C.parse_key("Eb major")["abc"], "Eb")
         self.assertEqual(C.parse_key("F#m")["abc"], "F#m")
         self.assertIsNone(C.parse_key("hello"))
+        self.assertEqual(C.parse_key("E flat minor")["name"], "Eb minor")
+        self.assertEqual(C.parse_key("F-sharp major")["name"], "F# major")
+        for raga in ("Bhairavi", "Dorian", "Desh"):
+            self.assertIsNone(C.parse_key(raga), raga)
         self.assertEqual(C.key_from_style("Punjabi, dhol, B minor, 92 BPM")["abc"], "Bm")
         self.assertEqual(C.bpm_from_style("Punjabi, dhol, B minor, 92 BPM"), 92.0)
 
@@ -131,6 +135,25 @@ class Score(unittest.TestCase):
         sc = C.hum_to_score(notes, {"style": "pop, 120 BPM, A minor", "bpm": "auto", "key": "auto"})
         self.assertEqual((sc["bpm"], sc["bpm_source"], sc["key_source"]), (100.0, "detected", "detected"))
 
+    def test_lyrics_under_other_tags_are_sung(self):
+        """[Mukhda]/[Antara]/[Rap] words used to vanish without a word: the song came out with no lyrics at all."""
+        ly = "[Mukhda]\nसांझ ढली\n\n[Antara]\nराह तकदी"
+        plan, lyr, dropped = C.plan_sections(ly, self.q, 100, 45)
+        self.assertEqual((plan, dropped), (["chorus", "verse"], 0))
+        self.assertEqual(lyr, "[Chorus]\nसांझ ढली\n\n[Verse]\nराह तकदी")
+        plan, lyr, dropped = C.plan_sections("[Verse]\na\n[Rap]\nb\n[Solo]\n[Chorus]\nc", self.q, 100, 45)
+        self.assertEqual((plan, dropped), (["verse", "verse"], 1))        # the rap counts, the empty solo does not
+        self.assertEqual(C.plan_sections("[Intro]\nooh ooh", self.q, 100, 45)[:2], (["verse"], "[Verse]\nooh ooh"))
+        sc = C.hum_to_score(tune("ode", 100), {"style": "pop", "lyrics": "[Verse]\n\n[Chorus]\n", "max_seconds": 45})
+        self.assertTrue(sc["vocables"])                                  # tags without words: la la, not silence
+        self.assertIn("la la", sc["lyrics"])
+
+    def test_impossible_tempo_and_grid_are_refused(self):
+        """A negative tempo doubled forever (and with it the job queue); an odd grid put every note off the beat."""
+        for bad in ({"bpm": -5}, {"bpm_max": 0.0001, "bpm_min": 60}, {"bpm_max": "0"}, {"grid": 3}, {"grid": 16}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                C.hum_to_score(tune("ode", 100), dict({"style": "pop"}, **bad))
+
 
 class Agreement(unittest.TestCase):
     def test_identity_and_transposed(self):
@@ -187,9 +210,126 @@ class Farm(unittest.TestCase):
         self.assertEqual([t["rank"] for t in takes], [3, 2, None, 1])
         self.assertEqual(takes[3]["score"], 70.0)
 
+    def test_genre_named_late_in_the_style_line(self):
+        """Only the first 48 characters were read, so most of the atlas's own prompts did not name their genre."""
+        g = S.LAB["genre"]
+        self.assertEqual(C.genre_from_style("Hindi, warm close female vocal, soft pads and piano, 70 BPM, ghazal"), "ghazal")
+        hit = [C.genre_from_style(g.get_suggest({"genre": x["slug"]})["style"]) == x["slug"] for x in g.all_genres()]
+        self.assertGreater(sum(hit), 0.8 * len(hit))
+
     def test_has_words(self):
         self.assertFalse(C.has_words("[Verse]\nla la la na na"))
         self.assertTrue(C.has_words("[Verse]\nsaanjh dhali te deeva baleya"))
+
+
+class FarmJob(unittest.TestCase):
+    """The farm and its child jobs against a throwaway library; the engine is a stand-in."""
+    P = {"style": "pop, piano", "lyrics": "[Verse]\nsome real words here", "n": 3, "analyze": False}
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        for obj, name, val in ((S, "SONGS", self.d + "/songs"), (S, "LOGS", self.d + "/logs"),
+                               (C, "FARMS", self.d + "/farms"), (S, "JOBS", {}), (S, "job_song", self.take)):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+            setattr(obj, name, val)
+            if isinstance(val, str):
+                os.makedirs(val)
+
+    def song(self, sid):
+        os.makedirs(S.song_dir(sid))
+        S.write_json(os.path.join(S.song_dir(sid), "meta.json"), {"id": sid, "title": "t", "qc": {"score": 70, "lyric_match": 60}})
+
+    def meta(self, sid):
+        return S.read_json(os.path.join(S.song_dir(sid), "meta.json"))
+
+    def take(self, child):
+        sid = "take-%d" % len(os.listdir(S.SONGS))
+        self.song(sid)
+        child.result = {"song": sid}
+
+    def farm(self):
+        job = S.Job("take-farm", dict(self.P))
+        S.JOBS[job.id] = job
+        try:
+            C.job_take_farm(job)
+        except S.Cancelled:
+            pass
+        job.finished = time.time()
+        return C.get_farm({"id": job.result["farm"]})
+
+    def test_take_deleted_while_the_farm_runs(self):
+        rank = C.rank_takes
+        self.addCleanup(setattr, C, "rank_takes", rank)
+
+        def rank_then_delete(takes, weights):
+            out = rank(takes, weights)
+            if len(takes) == 3 and all(t["song"] for t in takes):
+                shutil.rmtree(S.song_dir("take-0"), True)
+            return out
+        C.rank_takes = rank_then_delete
+        doc = self.farm()
+        self.assertEqual(doc["status"], "done")
+        self.assertIn(doc["best"], ("take-1", "take-2"))
+        self.assertEqual(self.meta(doc["best"])["farm"]["rank"], 1)
+
+    def test_a_dead_farm_does_not_look_running(self):
+        def last(child):
+            self.take(child)
+            for j in S.JOBS.values():
+                j.cancel = True                 # Cancel lands after the engine finished, before the next check
+        S.job_song = last
+        doc = self.farm()
+        self.assertEqual(doc["status"], "cancelled")
+        path = C.farm_path(doc["id"])
+        S.write_json(path, dict(S.read_json(path), status="running"))
+        S.JOBS.clear()                          # the server was restarted
+        self.assertEqual(C.get_farms({})["farms"][0]["status"], "failed")
+
+    def test_child_scratch_folders_are_removed(self):
+        def dies(child):
+            _, work = child.new_song()
+            with open(os.path.join(work, "run.log"), "w") as f:
+                f.write("engine log")
+            raise RuntimeError("engine died")
+        with self.assertRaises(RuntimeError):
+            C.run_child(S.Job("take-farm", {}), dies, {}, "x")
+        self.assertEqual(os.listdir(S.SONGS), [])
+        self.assertEqual(len(os.listdir(S.LOGS)), 1)
+
+    def test_cancel_reaches_a_process_started_later(self):
+        job = S.Job("take-farm", {})
+
+        def between_runs(child):
+            job.cancel = True                   # S.cancel_job found no process to stop
+            child.proc = subprocess.Popen(["sleep", "20"], start_new_session=True)
+            child.proc.wait()
+            raise S.Cancelled()
+        t0 = time.time()
+        with self.assertRaises(S.Cancelled):
+            C.run_child(job, between_runs, {}, "x")
+        self.assertLess(time.time() - t0, 10)
+
+    def test_hum_song_keeps_edits_made_meanwhile(self):
+        """The hum job writes its summary last, minutes after the song appeared in the library."""
+        def prepare(src, hum, start, end):
+            with open(hum, "w") as f:
+                f.write("hum")
+            return 10.0
+        update = S.update_meta
+
+        def rename_first(sid, change):          # the user renames the song just before the job's last write
+            update(sid, {"title": "My song"})
+            return update(sid, change)
+        for obj, name, val in ((S, "UPLOADS", self.d), (S, "update_meta", rename_first), (C, "prepare_hum", prepare),
+                               (C, "resolve_hum", lambda p: ("in.wav", {"kind": "upload"})),
+                               (C, "read_notes", lambda *a: tune("ode", 100))):
+            self.addCleanup(setattr, obj, name, getattr(obj, name))
+            setattr(obj, name, val)
+        job = S.Job("hum-song", {"upload": "x", "style": "pop", "verify": False})
+        C.job_hum_song(job)
+        m = self.meta(job.result["song"])
+        self.assertEqual((m["title"], m["hum"]["bpm"], len(m["edits"])), ("My song", 100.0, 1))
 
 
 class Coach(unittest.TestCase):
@@ -257,6 +397,16 @@ class Module(unittest.TestCase):
         job = S.Job("take-farm", {"n": 12, "style": "pop"})
         with self.assertRaises(ValueError):
             C.job_take_farm(job)
+
+    def test_hum_cut(self):
+        """Never more than 90 s goes to the note reader, also when an end is given; end before start is a clear error."""
+        with tempfile.TemporaryDirectory() as d:
+            src, out = os.path.join(d, "in.wav"), os.path.join(d, "hum.wav")
+            subprocess.run([S.audiolab.FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=d=120", src], check=True)
+            self.assertAlmostEqual(C.prepare_hum(src, out, None, 115), C.MAX_HUM, places=0)
+            self.assertAlmostEqual(C.prepare_hum(src, out, 10, 30), 20, places=0)
+            with self.assertRaises(ValueError):
+                C.prepare_hum(src, out, 30, 10)
 
     def test_synth_hum_file(self):
         with tempfile.TemporaryDirectory() as d:

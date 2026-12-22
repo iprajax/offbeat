@@ -1,6 +1,7 @@
 """Mix tools (lab/mixpro.py). Fast tests use ffmpeg (+ the numpy meter through uv when it is installed); set
 LAB_SLOW=1 to also run the restoration model on a short clip. Run: python3 -m unittest tests.test_lab_mixpro -v"""
-import json, math, os, re, shutil, subprocess, sys, tempfile, unittest
+import json, math, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -219,10 +220,111 @@ class Ffmpeg(unittest.TestCase):
         self.assertLess(rms(out3, "pan=mono|c0=c1"), -100)
 
 
+class Library(unittest.TestCase):
+    """The mixer on a throwaway song with eight short stems."""
+    SID = "20260101-000000-abcd"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for obj, name, sub in ((S, "SONGS", "songs"), (S, "UPLOADS", "uploads"), (M, "DATA", "mixpro")):
+            p = mock.patch.object(obj, name, os.path.join(self.tmp, sub))
+            p.start()
+            self.addCleanup(p.stop)
+        d = os.path.join(S.SONGS, self.SID)
+        os.makedirs(os.path.join(d, "stems"))
+        os.makedirs(S.UPLOADS)
+        info = []
+        for i, n in enumerate(M.STEMS + ["bleed", "residual"]):
+            noise(os.path.join(d, "stems", n + ".wav"), i, 2, amp=0.05)
+            info.append({"name": n, "file": "stems/%s.wav" % n, "rms": -30.0, "peaks": []})
+        noise(os.path.join(d, "song.wav"), 50, 2)
+        S.write_json(os.path.join(d, "stems", "stems.json"), info)
+        S.write_json(os.path.join(d, "meta.json"), {"id": self.SID, "title": "T", "has_stems": True,
+                                                    "stems": [{"name": i["name"], "file": i["file"]} for i in info]})
+
+    def test_new_versions_do_not_list_the_parents_stems(self):
+        job = S.Job("mix-bounce", {"song": self.SID, "stems": {"vocals": {"gain_db": 2}}})
+        M.job_mix_bounce(job)
+        d = S.song_dir(job.result["song"])
+        meta = S.read_json(os.path.join(d, "meta.json"))
+        self.assertFalse(os.path.exists(os.path.join(d, "stems")))
+        self.assertEqual((meta["has_stems"], meta["stems"]), (False, []))
+        self.assertAlmostEqual(S.audiolab.duration(os.path.join(d, "song.wav")), 2.0, places=2)
+        self.assertEqual(os.listdir(os.path.join(M.DATA, ".work")), [])
+
+    def test_requests_at_once_build_the_mixer_once(self):
+        runs, real = [], subprocess.run
+
+        def run(cmd, *a, **k):
+            runs.append(cmd)
+            return real(cmd, *a, **k)
+        got = []
+        with mock.patch.object(subprocess, "run", run):
+            ts = [threading.Thread(target=lambda: got.append(M.get_mixer({"song": self.SID}))) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual(len(got), 4)
+        self.assertEqual(len([c for c in runs if c[0] == "afconvert"]), 6)          # one per stem
+        self.assertEqual(len([c for c in runs if "pcm_f32le" in c]), 2)             # vocals + bleed, other + residual
+        md = os.path.join(M.DATA, self.SID, "mixer")
+        for n in M.STEMS:
+            self.assertGreater(S.audiolab.duration(os.path.join(md, n + ".m4a")), 1.99)
+
+    def test_work_left_by_a_killed_studio_is_removed(self):
+        for name, age in (("old", 86400), ("running", 600)):
+            w = os.path.join(M.DATA, ".work", name)
+            os.makedirs(w)
+            os.utime(w, (time.time() - age,) * 2)
+        job = S.Job("restore", {})
+        M._work(job)
+        self.assertEqual(sorted(os.listdir(os.path.join(M.DATA, ".work"))), sorted(["running", job.id]))
+
+    def test_reference_must_be_a_file(self):
+        for q in ({"reference": ".."}, {"upload": "."}, {"upload": "nope.wav"}):
+            with self.assertRaises(ValueError):
+                M._reference(q)
+
+
+class Processes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        script, start = "sleep 60 & echo $! > '%s/pid'; wait" % self.tmp, subprocess.Popen
+        for obj, name, value in ((M, "uv_bin", lambda: "uv"),
+                                 (subprocess, "Popen", lambda cmd, **k: start(["/bin/sh", "-c", script], **k))):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_timeout_stops_the_tools_children(self):
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            M.np_tool(None, [], timeout=2)
+        with open(os.path.join(self.tmp, "pid")) as f:
+            child = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(child, 9)
+        self.fail("the meter's child process kept running")
+
+    def test_cancel_just_before_the_start(self):
+        job = S.Job("stereo-fix", {})
+        job.cancel = True
+        with self.assertRaises(S.Cancelled):
+            M.np_tool(job, [], timeout=5)
+
+
 @unittest.skipUnless(HAVE_UV, "uv is not installed")
 class Meters(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        p = mock.patch.object(M, "DATA", os.path.join(self.tmp, "mixpro"))      # never the studio's own cache
+        p.start()
+        self.addCleanup(p.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -244,8 +346,8 @@ class Meters(unittest.TestCase):
         self.assertTrue(all(v is None or -1.0 <= v <= 1.0 for v in before["corr"]["series"]))
 
     def test_concurrent_measures_share_a_cache(self):
-        """Two GETs on one song at once (stereo + ref-curves) used to share one temp file and one failed."""
-        import threading
+        """Two GETs on one song at once (stereo + ref-curves) used to share one temp file and one failed; then each
+        ran the meter for itself."""
         src = os.path.join(self.tmp, "n.wav")
         noise(src, 5)
         cache = os.path.join(self.tmp, "measure.json")
@@ -257,11 +359,13 @@ class Meters(unittest.TestCase):
             except Exception as e:      # noqa: BLE001
                 errs.append(e)
         ts = [threading.Thread(target=run) for _ in range(4)]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
+        with mock.patch.object(M, "np_tool", wraps=M.np_tool) as meter:
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
         self.assertEqual(errs, [])
+        self.assertEqual(meter.call_count, 1)
         self.assertEqual(len(out), 4)
         self.assertEqual(len(set(json.dumps(o, sort_keys=True) for o in out)), 1)
         self.assertEqual(sorted(os.listdir(self.tmp)), ["measure.json", "n.wav"])     # no temp files left

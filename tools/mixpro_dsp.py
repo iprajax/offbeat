@@ -54,9 +54,9 @@ def spectra(x):
     win = np.hanning(N)
     freqs = np.fft.rfftfreq(N, 1.0 / SR)
     third_e, oct_e = edges(THIRD, 1 / 3.0), edges(OCT, 1.0)
-    def masks(es):
-        return [(freqs >= lo) & (freqs < hi) for lo, hi in es]
-    m3, mo = masks(third_e), masks(oct_e)
+    def bounds(es):              # first bin and end bin of each band, for np.add.reduceat
+        return np.searchsorted(freqs, np.ravel(es))
+    i3, io = bounds(third_e), bounds(oct_e)
     low = freqs < LOW_HZ
     mid_band = (freqs >= 150) & (freqs < 8000)
     hi10, hi16, all_ = freqs >= 10000, freqs >= 16000, freqs >= 20
@@ -72,8 +72,7 @@ def spectra(x):
     if not keep.any():
         raise SystemExit("the file is silent")
     keys = ("L", "R", "M", "S", "C")
-    b3 = {k: [] for k in keys}
-    bo = {k: [] for k in keys}
+    b3, bo = [], []
     frame_low, frame_all = [], []
     lt = {k: np.zeros(len(freqs)) for k in ("P", "M", "S")}   # long-term spectrum over the kept frames
     flat = []
@@ -85,12 +84,9 @@ def spectra(x):
         PM, PS = np.abs((L + R) / 2) ** 2, np.abs((L - R) / 2) ** 2
         C = np.real(L * np.conj(R))
         P = (PL + PR) / 2
-        for d, ms in ((b3, m3), (bo, mo)):
-            d["L"].append([PL[m].sum() for m in ms])
-            d["R"].append([PR[m].sum() for m in ms])
-            d["M"].append([PM[m].sum() for m in ms])
-            d["S"].append([PS[m].sum() for m in ms])
-            d["C"].append([C[m].sum() for m in ms])
+        powers = np.stack((PL, PR, PM, PS, C))
+        b3.append(np.add.reduceat(powers, i3, axis=1)[:, ::2])
+        bo.append(np.add.reduceat(powers, io, axis=1)[:, ::2])
         frame_low.append((C[low].sum(), PL[low].sum(), PR[low].sum()))
         frame_all.append((C[all_].sum(), PL[all_].sum(), PR[all_].sum()))
         if keep[len(flat)]:
@@ -102,8 +98,7 @@ def spectra(x):
     nk = float(keep.sum())
     for k in lt:
         lt[k] /= nk
-    arr3 = {k: np.array(v)[keep].mean(axis=0) for k, v in b3.items()}
-    arro = {k: np.array(v)[keep].mean(axis=0) for k, v in bo.items()}
+    arr3, arro = [dict(zip(keys, np.array(b)[keep].mean(axis=0))) for b in (b3, bo)]
     return {"freqs": freqs, "third": arr3, "oct": arro, "keep": keep, "frame_low": np.array(frame_low),
             "frame_all": np.array(frame_all), "lt": lt, "flat": np.array(flat), "masks": {
                 "mid_band": mid_band, "hi10": hi10, "hi16": hi16, "all": all_}}
